@@ -85,7 +85,7 @@ if($_SERVER["REQUEST_METHOD"]==="POST" && $wallet_error==="")
 					throw new Exception("A wallet already exists for this customer account.");
 				}
 
-				$stmt = mysqli_prepare($connect,"INSERT INTO wallets(wallet_customer,wallet_pin_hash) VALUES(?,?)");
+				$stmt = mysqli_prepare($connect,"INSERT INTO wallets(wallet_customer,wallet_pin) VALUES(?,?)");
 				mysqli_stmt_bind_param($stmt,"is",$mid,$wallet_pin);
 				if(!mysqli_stmt_execute($stmt))
 				{
