@@ -8,9 +8,10 @@ if(!isset($_SESSION["customer_id"]))
 }
 include("dataconnection.php");
 require_once(__DIR__."/customer_navigation.php");
+require_once(__DIR__."/account_form_helpers.php");
 
 $mid = (int)$_SESSION["customer_id"];
-$states = array("Johor","Kedah","Kelantan","Melaka","Negeri Sembilan","Pahang","Perak","Perlis","Pulau Pinang","Sabah","Sarawak","Selangor","Terengganu","Kuala Lumpur","Labuan","Putrajaya");
+$states=easyorder_account_states();
 $profile_errors = array();
 $profile_success = "";
 
@@ -73,9 +74,12 @@ if($_SERVER["REQUEST_METHOD"]==="POST" && isset($_POST["update_profile"]))
 	{
 		$profile_errors["name"] = "Enter a name between 2 and 100 characters.";
 	}
-	if(!preg_match("/^\d{7,15}$/",$profile_values["phone"]))
+    $phone_country=(string)($_POST["phone_country"] ?? "");
+    $phone_national=$profile_values["phone"];
+    $phone_number=easyorder_account_phone($phone_country,$phone_national);
+    if($phone_number==="")
 	{
-		$profile_errors["phone"] = "Enter a phone number containing 7 to 15 digits.";
+		$profile_errors["phone"] = "Select a country and enter a valid phone number.";
 	}
 	if(!in_array($profile_values["gender"],array("Male","Female"),true))
 	{
@@ -94,9 +98,10 @@ if($_SERVER["REQUEST_METHOD"]==="POST" && isset($_POST["update_profile"]))
 	{
 		$profile_errors["state"] = "Select a valid state.";
 	}
-	if(strlen($profile_values["city"])<2 || strlen($profile_values["city"])>50)
+    $saved_locality=$profile_values["state"]===$customer["customer_state"] && $profile_values["city"]===$customer["customer_city"] && $profile_values["city"]!=="";
+    if(!easyorder_account_city_valid($profile_values["state"],$profile_values["city"]) && !$saved_locality)
 	{
-		$profile_errors["city"] = "Enter a city between 2 and 50 characters.";
+		$profile_errors["city"] = "Select a city in the selected state.";
 	}
 	if(!preg_match("/^\d{5}$/",$profile_values["postcode"]))
 	{
@@ -105,6 +110,7 @@ if($_SERVER["REQUEST_METHOD"]==="POST" && isset($_POST["update_profile"]))
 
 	if(count($profile_errors)===0)
 	{
+        $profile_values["phone"]=$phone_number;
 		$stmt = mysqli_prepare($connect,"UPDATE customer SET customer_name=?,customer_phone=?,customer_gender=?,customer_dob=?,customer_address=?,customer_state=?,customer_city=?,customer_postcode=? WHERE customer_id=? AND customer_isDelete=0");
 		mysqli_stmt_bind_param(
 			$stmt,
@@ -151,6 +157,9 @@ if($_SERVER["REQUEST_METHOD"]!=="POST")
 	);
 }
 
+$profile_phone_parts=$_SERVER["REQUEST_METHOD"]==="POST"
+    ? array("country"=>$phone_country ?? "MY","national"=>$phone_national ?? $profile_values["phone"])
+    : easyorder_account_phone_parts($profile_values["phone"]);
 ?>
 
 <!DOCTYPE html>
@@ -161,10 +170,11 @@ if($_SERVER["REQUEST_METHOD"]!=="POST")
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Profile | EasyOrder</title>
-<link rel="stylesheet" href="public.css?v=20261024-shell1">
+<link rel="stylesheet" href="public.css?v=<?php echo filemtime(__DIR__."/public.css"); ?>">
 <link rel="stylesheet" href="customer.css?v=20261029-profile1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@600&amp;display=swap">
 
+<script src="public.js?v=<?php echo filemtime(__DIR__."/public.js"); ?>" defer></script>
 </head>
 
 <body>
@@ -216,7 +226,7 @@ if($_SERVER["REQUEST_METHOD"]!=="POST")
 
                     <div class="eo-profile-field">
                         <label for="customer_phone">Phone number <span class="eo-required" aria-hidden="true">*</span></label>
-                        <input type="text" id="customer_phone" name="customer_phone" autocomplete="tel" inputmode="numeric" pattern="[0-9]{7,15}" minlength="7" maxlength="15" required value="<?php echo profile_h($profile_values["phone"]); ?>"<?php if(isset($profile_errors["phone"])) { ?> aria-invalid="true" aria-describedby="customer_phone-error"<?php } ?>>
+                        <?php easyorder_render_phone_control("customer_phone","customer_phone","phone_country",$profile_phone_parts,isset($profile_errors["phone"]) ? "customer_phone-error" : "",isset($profile_errors["phone"])); ?>
                         <?php if(isset($profile_errors["phone"])) { ?><span class="eo-profile-field-error" id="customer_phone-error"><?php echo profile_h($profile_errors["phone"]); ?></span><?php } ?>
                     </div>
 
@@ -258,7 +268,7 @@ if($_SERVER["REQUEST_METHOD"]!=="POST")
                     <div class="eo-profile-field">
                         <label for="customer_state">State <span class="eo-required" aria-hidden="true">*</span></label>
                         <div class="eo-select-wrap">
-                            <select id="customer_state" name="customer_state" autocomplete="address-level1" required<?php if(isset($profile_errors["state"])) { ?> aria-invalid="true" aria-describedby="customer_state-error"<?php } ?>>
+                            <select data-account-state id="customer_state" name="customer_state" autocomplete="address-level1" required<?php if(isset($profile_errors["state"])) { ?> aria-invalid="true" aria-describedby="customer_state-error"<?php } ?>>
                                 <option value="">Select state</option>
                                 <?php foreach($states as $state_name) { ?>
                                 <option value="<?php echo profile_h($state_name); ?>"<?php if($profile_values["state"]===$state_name) echo " selected"; ?>><?php echo profile_h($state_name); ?></option>
@@ -272,7 +282,10 @@ if($_SERVER["REQUEST_METHOD"]!=="POST")
                     <div class="eo-profile-pair">
                         <div class="eo-profile-field">
                             <label for="customer_city">City <span class="eo-required" aria-hidden="true">*</span></label>
-                            <input type="text" id="customer_city" name="customer_city" autocomplete="address-level2" minlength="2" maxlength="50" required value="<?php echo profile_h($profile_values["city"]); ?>"<?php if(isset($profile_errors["city"])) { ?> aria-invalid="true" aria-describedby="customer_city-error"<?php } ?>>
+                            <div class="eo-select-wrap">
+                                <select id="customer_city" name="customer_city" data-account-city autocomplete="address-level2" required<?php if(isset($profile_errors["city"])) { ?> aria-invalid="true" aria-describedby="customer_city-error"<?php } ?>><?php easyorder_render_city_options($profile_values["state"],$profile_values["city"]); ?></select>
+                                <svg class="eo-select-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                            </div>
                             <?php if(isset($profile_errors["city"])) { ?><span class="eo-profile-field-error" id="customer_city-error"><?php echo profile_h($profile_errors["city"]); ?></span><?php } ?>
                         </div>
                         <div class="eo-profile-field">
