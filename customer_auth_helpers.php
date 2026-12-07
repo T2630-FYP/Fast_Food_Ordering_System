@@ -7,12 +7,11 @@ function easyorder_customer_return_location($page,$query=array())
 		"category.php" => array("category","search"),
 		"cart.php" => array(),
 		"checkout.php" => array(),
-		"payment.php" => array("order_id"),
+		"payment.php" => array("order_id","draft"),
 		"order_history.php" => array(),
 		"order_details.php" => array("order_id","download"),
 		"profile.php" => array(),
 		"change_password.php" => array(),
-		"review.php" => array(),
 		"reward.php" => array(),
 		"wallet.php" => array(),
 		"wallet_topup.php" => array(),
@@ -30,6 +29,10 @@ function easyorder_customer_return_location($page,$query=array())
 			$id = filter_var($value,FILTER_VALIDATE_INT,array("options"=>array("min_range"=>1)));
 			if($id===false) continue;
 			$value = (string)$id;
+		}
+		else if($key==="draft")
+		{
+			if(!preg_match("/^[a-f0-9]{64}$/",$value)) continue;
 		}
 		else if($key==="download")
 		{

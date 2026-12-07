@@ -94,7 +94,7 @@ function login_h($value)
 <title>Customer Login</title>
 <link rel="stylesheet" href="public.css?v=20261024-auth1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@600&amp;display=swap">
-<script src="customer.js?v=20261028-consolidated1" defer></script>
+<script src="customer.js?v=20261103-login-feedback1" defer></script>
 <style data-eo-auth-style="login">
 /* =========================================
    EASYORDER LOGIN V19
