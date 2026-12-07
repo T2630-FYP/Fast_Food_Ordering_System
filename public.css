@@ -57,6 +57,13 @@ text-align:center;
 font-family:"Arial Narrow";
 text-decoration:underline;}
 
+/* Recovery headings share About Us typography, retaining their existing size. */
+.section-title.recovery-page-title
+{color:#371C23;
+font-family:Georgia,serif;
+font-weight:800;
+text-decoration:none;}
+
 
 .btn
 {background-color:#FF7A00;
@@ -368,10 +375,31 @@ margin:0px 0px 5px 0px;}
 
 .checkout-return-link
 {flex:0 0 auto;
-color:#9E0B22;
+display:inline-flex;
+align-items:center;
+justify-content:center;
+gap:10px;
+min-height:44px;
+box-sizing:border-box;
+background-color:#FFFFFF;
+color:#75494B;
 font-size:9.5pt;
 font-weight:bold;
-padding-bottom:3px;}
+text-decoration:none;
+white-space:nowrap;
+border:1px solid #EADBD1;
+border-radius:10px;
+box-shadow:0 2px 5px rgba(53,33,23,.03);
+padding:0px 17px;}
+
+.checkout-return-link svg
+{width:17px;
+height:17px;
+color:#C8102E;}
+
+.checkout-return-link:hover
+{background-color:#FFF5F2;
+border-color:#E5BFB4;}
 
 .checkout-message
 {box-sizing:border-box;
@@ -408,6 +436,12 @@ outline-offset:2px;}
 .payment-page-heading
 {margin-top:8px;}
 
+.payment-page-heading .section-title
+{color:#371C23;
+font-family:Georgia,serif;
+font-weight:800;
+text-decoration:none;}
+
 .payment-layout
 {display:grid;
 grid-template-columns:minmax(0px,606px) 330px;
@@ -442,21 +476,6 @@ margin-bottom:20px;}
 {color:#9E0B22;
 font-size:14pt;
 margin:0px 0px 5px 0px;}
-
-.payment-card-heading p
-{color:#666666;
-font-size:8.8pt;
-line-height:1.4;
-margin:0px;}
-
-.payment-secure-badge
-{flex:0 0 auto;
-background-color:#E6F5EA;
-color:#176B35;
-font-size:7.5pt;
-font-weight:bold;
-border-radius:13px;
-padding:6px 10px;}
 
 .payment-field
 {display:flex;
@@ -615,12 +634,6 @@ margin-top:15px;}
 .payment-amount-row strong
 {color:#C8102E;
 font-size:16pt;}
-
-.payment-summary-note
-{color:#777777;
-font-size:7.8pt;
-line-height:1.45;
-margin:15px 0px 0px 0px;}
 
 .payment-success-card
 {width:760px;
@@ -783,17 +796,16 @@ padding:5px 9px;}
 color:#176B35;}
 
 .order-status-pending,
+.order-status-ready-for-pickup,
 .order-status-preparing
 {background-color:#FFF1C8;
 color:#795400;}
 
-.order-status-unpaid,
-.order-status-failed,
 .order-status-cancelled
 {background-color:#FDEBEC;
 color:#8F1025;}
 
-.order-status-delivery
+.order-status-out-for-delivery
 {background-color:#E6F0FA;
 color:#245D8A;}
 
@@ -1494,3 +1506,84 @@ margin:0px;}
     .eo-auth-page .eo-auth-form-panel,
     .eo-auth-page .eo-auth-showcase { animation: none; transition: none; }
 }
+
+/* Shared phone country and national-number controls. */
+.eo-account-phone[data-phone-control] {
+    display: flex; width: 100%; height: 48px; min-width: 0;
+    border: 1px solid #d5dce4; border-radius: 10px; background: #fff;
+    color: #371C23; font: inherit; box-sizing: border-box;
+}
+.eo-profile-page .eo-account-phone[data-phone-control] {
+    height: 50px; border-color: #e6d2c7; background: #fffcfa;
+}
+.eo-account-phone[data-phone-control]:focus-within { border-color: #C94A5E; box-shadow: 0 0 0 3px rgba(200,16,46,.08); }
+.eo-account-phone .eo-phone-country { position: relative; flex: 0 0 104px; min-width: 0; border-right: 1px solid #e6d2c7; }
+.eo-account-phone .eo-phone-country::after {
+    content: ""; position: absolute; right: 10px; top: calc(50% - 5px); width: 6px; height: 6px;
+    border: solid #857672; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); pointer-events: none;
+}
+.eo-account-phone[data-phone-control] input[data-phone-number],
+.eo-account-phone[data-phone-control] select[data-phone-country] {
+    height: 100%; margin: 0; border: 0; box-shadow: none; background: transparent; outline: none; color: inherit; font: inherit;
+}
+.eo-account-phone[data-phone-control] input[data-phone-number] { flex: 1 1 0; min-width: 0; width: 0; padding: 0 12px; border-radius: 0 10px 10px 0; }
+.eo-account-phone[data-phone-control] select[data-phone-country] { width: 100%; padding: 0 22px 0 9px; appearance: none; font-size: 13px; }
+.eo-account-phone.is-enhanced select[data-phone-country] { display: none; }
+.eo-account-phone .eo-phone-trigger { position: relative; display: block; width: 100%; height: 100%; margin: 0; padding: 0; border: 0; border-radius: 10px 0 0 10px; background: transparent; cursor: pointer; }
+.eo-account-phone .eo-phone-trigger[hidden] { display: none; }
+.eo-account-phone .eo-phone-trigger:hover { background: #F1E4D5; }
+.eo-account-phone .eo-phone-trigger:focus-visible { outline: 2px solid #C94A5E; outline-offset: -3px; }
+.eo-account-phone .eo-phone-code { position: absolute; inset: 0 24px 0 10px; display: flex; align-items: center; gap: 6px; color: #371C23; font-size: 13px; white-space: nowrap; pointer-events: none; }
+.eo-account-phone .eo-phone-code strong { font-size: 12px; }
+.eo-account-phone .eo-phone-picker {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    padding: 0 0 8px;
+    width: 352px;
+    max-width: calc(100vw - 24px);
+    max-height: 420px;
+    border: 1px solid #E9DFDB;
+    border-radius: 16px;
+    overflow: hidden;
+    background: #FFFCF9;
+    color: var(--eo-ink, #371C23);
+    box-shadow: 0 16px 44px rgba(57,41,43,.18), 0 3px 10px rgba(57,41,43,.06);
+    font-family: "Segoe UI", Arial, sans-serif;
+}
+.eo-account-phone .eo-phone-picker[hidden] { display: none; }
+.eo-account-phone .eo-phone-picker:popover-open { display: flex; flex-direction: column; }
+.eo-account-phone .eo-phone-picker-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 16px 12px; }
+.eo-account-phone .eo-phone-picker-header h2 { margin: 0; color: var(--eo-ink, #371C23); font: 800 15px/1.3 "Segoe UI", Arial, sans-serif; text-decoration: none; }
+.eo-account-phone .eo-phone-picker-header p { margin: 3px 0 0; color: #8C7C78; font-size: 12px; line-height: 1.4; }
+.eo-account-phone .eo-phone-picker-close { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: #8C7C78; cursor: pointer; }
+.eo-account-phone .eo-phone-picker-close:hover { background: #F1E4D5; color: #5A3D32; }
+.eo-account-phone .eo-phone-picker-close svg { width: 17px; height: 17px; }
+.eo-account-phone .eo-country-search-wrap { position: relative; margin: 0 14px 10px; flex-shrink: 0; }
+.eo-account-phone .eo-country-search-wrap > svg { position: absolute; top: 12px; left: 12px; width: 17px; height: 17px; color: #A48D88; pointer-events: none; }
+.eo-account-phone .eo-phone-picker .eo-country-search {
+    display: block;
+    width: 100%;
+    height: 41px;
+    padding: 0 12px 0 36px;
+    border: 1px solid #E9DFDB;
+    border-radius: 10px;
+    outline: none;
+    background: #FAF6F3;
+    color: var(--eo-ink, #371C23);
+    font: 14px "Segoe UI", Arial, sans-serif;
+}
+.eo-account-phone .eo-phone-picker .eo-country-search:focus { border-color: #C94A5E; box-shadow: 0 0 0 3px rgba(200,16,46,.07); }
+.eo-account-phone .eo-country-list { position: relative; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #D8B9A4 transparent; }
+.eo-account-phone .eo-country-group { padding: 10px 18px 7px; color: #A48D88; font-size: 10px; font-weight: 800; letter-spacing: 1.1px; text-transform: uppercase; }
+.eo-account-phone .eo-country-option { display: flex; align-items: center; gap: 10px; min-height: 46px; margin: 0 8px 3px; padding: 8px 9px; border: 1px solid transparent; border-radius: 10px; cursor: pointer; }
+.eo-account-phone .eo-country-option:hover, .eo-account-phone .eo-country-option.is-active { background: #FAF2EA; }
+.eo-account-phone .eo-country-option[aria-selected="true"] { border-color: #F1CCD1; background: #FFF1F1; }
+.eo-account-phone .eo-country-badge { display: grid; place-items: center; flex: 0 0 30px; height: 30px; border-radius: 9px; background: #F1E4D5; color: #5A3D32; font-size: 11px; font-weight: 800; }
+.eo-account-phone .eo-country-name { flex: 1; min-width: 0; color: var(--eo-ink, #371C23); font-size: 13px; font-weight: 600; line-height: 1.3; }
+.eo-account-phone .eo-country-dial { color: #8B6049; font-size: 12px; white-space: nowrap; }
+.eo-account-phone .eo-country-check { display: grid; place-items: center; flex: 0 0 16px; color: #C8102E; visibility: hidden; }
+.eo-account-phone .eo-country-check svg { width: 16px; height: 16px; }
+.eo-account-phone .eo-country-option[aria-selected="true"] .eo-country-check { visibility: visible; }
+.eo-account-phone .eo-country-empty { padding: 16px; margin: 0; color: #8C7C78; text-align: center; font-size: 13px; }
+.eo-account-phone .eo-country-empty[hidden] { display: none; }
