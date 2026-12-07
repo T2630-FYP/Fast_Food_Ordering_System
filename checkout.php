@@ -359,10 +359,14 @@ if(isset($_POST["placeorderbtn"]))
 		if(!mysqli_stmt_execute($stmt)) throw new Exception("The checkout operation could not be completed. Please try again.");
 		mysqli_stmt_close($stmt);
 
-		mysqli_commit($connect);
+		if(!mysqli_commit($connect))
+		{
+			throw new RuntimeException("The order could not be saved. Please try again.");
+		}
 		$transaction_started = false;
 		unset($_SESSION["checkout_form"]);
 		$_SESSION["placed_order_id"] = $orderid;
+		easyorder_notify_new_order($connect,$orderid,$mid,$payment_status);
 		header("location:order_details.php?order_id=".$orderid);
 		exit();
 	}

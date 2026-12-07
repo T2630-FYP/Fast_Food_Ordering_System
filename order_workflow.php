@@ -81,6 +81,38 @@ function easyorder_order_query($db,$sql,$types="",$values=array())
     finally { mysqli_stmt_close($stmt); }
 }
 
+// Run once after a new order commits. Mail failure must not change the order outcome.
+function easyorder_notify_new_order($db,$order_id,$customer,$payment_status)
+{
+    try
+    {
+        require_once(__DIR__."/email_helpers.php");
+        $result = easyorder_order_query($db,
+            "SELECT o.order_id,o.order_total,o.payment_method,o.order_delivery,o.order_address,c.customer_name,c.customer_email
+             FROM orders o INNER JOIN customer c ON c.customer_id=o.order_customer
+             WHERE o.order_id=? AND o.order_customer=? AND o.order_isDelete=0",
+            "ii",array($order_id,$customer));
+        if($result["rows"])
+        {
+            $order = $result["rows"][0];
+            $order["payment_status"] = $payment_status;
+            $items = easyorder_order_query($db,
+                "SELECT item_name,item_price,item_qty,item_subtotal FROM order_items WHERE item_order=? ORDER BY item_id",
+                "i",array($order_id));
+            if(easyorder_send_order_confirmation_email($order,$items["rows"]))
+            {
+                error_log("EasyOrder confirmation email accepted by PHP mail for order #".(int)$order_id.".");
+                return;
+            }
+        }
+    }
+    catch(Throwable $error)
+    {
+        // Avoid logging customer data or the mail transport's credentials.
+    }
+    error_log("EasyOrder could not send the confirmation email for order #".(int)$order_id.".");
+}
+
 // Pending checkout data stays on the server, outside the database tables.
 // The PHP guard also prevents download if an HTTP server ignores .htaccess.
 function easyorder_card_draft_directory($create=false)
@@ -281,12 +313,19 @@ function easyorder_card_draft_finish($db,$key,$customer,$cancel)
             easyorder_order_query($db,"UPDATE customer SET customer_points=customer_points+? WHERE customer_id=?","ii",array($points,$customer));
             easyorder_order_query($db,"DELETE FROM cart WHERE cart_customer=?","i",array($customer));
         }
-        mysqli_commit($db);
-        return array("order_id"=>$order_id,"payment_status"=>$payment_status);
+        if(!mysqli_commit($db))
+        {
+            throw new RuntimeException("The order could not be saved. Please try again.");
+        }
     }
     catch(Throwable $error)
     {
         mysqli_rollback($db);
         throw $error;
     }
+    if(!$cancel)
+    {
+        easyorder_notify_new_order($db,$order_id,$customer,$payment_status);
+    }
+    return array("order_id"=>$order_id,"payment_status"=>$payment_status);
 }
