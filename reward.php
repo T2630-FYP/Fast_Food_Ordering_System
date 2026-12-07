@@ -65,7 +65,7 @@ if(isset($_POST["redeembtn"]))
 		}
 
 		//lock the reward first, then its linked product stock
-		$stmt = mysqli_prepare($connect,"SELECT reward_name,reward_points,reward_product,reward_status,reward_isDelete FROM reward WHERE reward_id=? FOR UPDATE");
+		$stmt = mysqli_prepare($connect,"SELECT reward_points,product_id,reward_status,reward_isDelete FROM reward WHERE reward_id=? FOR UPDATE");
 		mysqli_stmt_bind_param($stmt,"s",$rid);
 		mysqli_stmt_execute($stmt);
 		$reward_result = mysqli_stmt_get_result($stmt);
@@ -76,9 +76,8 @@ if(isset($_POST["redeembtn"]))
 			throw new Exception("Sorry, this reward is no longer available.");
 		}
 
-		$reward_name = $reward_row["reward_name"];
 		$reward_cost = (int)$reward_row["reward_points"];
-		$linked_pid = $reward_row["reward_product"];
+		$linked_pid = $reward_row["product_id"];
 		if($reward_cost<=0)
 		{
 			throw new Exception("This reward has an invalid point value. Please contact the admin.");
@@ -88,7 +87,7 @@ if(isset($_POST["redeembtn"]))
 			throw new Exception("You do not have enough points to redeem this reward.");
 		}
 
-		$stmt = mysqli_prepare($connect,"SELECT product_stock,product_status FROM product WHERE product_id=? FOR UPDATE");
+		$stmt = mysqli_prepare($connect,"SELECT product_name,product_stock,product_status FROM product WHERE product_id=? FOR UPDATE");
 		mysqli_stmt_bind_param($stmt,"s",$linked_pid);
 		mysqli_stmt_execute($stmt);
 		$product_result = mysqli_stmt_get_result($stmt);
@@ -99,6 +98,8 @@ if(isset($_POST["redeembtn"]))
 			throw new Exception("Sorry, the product for this reward is no longer available.");
 		}
 
+		$reward_name = "Free ".$product_row["product_name"];
+		if(strlen($reward_name)>100) throw new Exception("This product's reward name is too long. Please contact the admin.");
 		$date = date("Y-m-d");
 		$position = catalog_next_cart_position($connect,$mid);
 		$stmt = mysqli_prepare($connect,"INSERT INTO redemption(redeem_customer,redeem_reward,redeem_product,redeem_points,redeem_status,redeem_date,redeem_cart_position) VALUES(?,?,?,?,'Cart',?,?)");
@@ -234,17 +235,19 @@ if(isset($reward_error))
 
 <?php
 //only show rewards that are linked to a product which is active, not deleted and in stock
-$reward_result = mysqli_query($connect,"SELECT * FROM reward,product WHERE reward_product=product_id AND reward_isDelete=0 AND reward_status='Active' AND product_status='Active' AND product_stock>0");
+$reward_result = mysqli_query($connect,"SELECT r.*,p.product_name,p.product_desc,p.product_image,p.product_status,p.product_stock FROM reward r JOIN product p ON r.product_id=p.product_id WHERE reward_isDelete=0 AND reward_status='Active' AND product_status='Active' AND product_stock>0 ORDER BY r.display_order,r.reward_id");
+$reward_rows = array();
+while($reward = mysqli_fetch_assoc($reward_result)) $reward_rows[] = $reward;
 
 $reward_count = 0;
-while($reward = mysqli_fetch_assoc($reward_result))
+foreach($reward_rows as $reward)
 {
 	$reward_count++;
 	$rid = $reward["reward_id"];
-	$rname = $reward["reward_name"];
-	$rdesc = $reward["reward_desc"];
+	$rname = "Free ".$reward["product_name"];
+	$rdesc = $reward["product_desc"];
 	$rpoints = $reward["reward_points"];
-	$rimage = $reward["reward_image"];
+	$rimage = $reward["product_image"];
 	$reward_image_path = substr((string)$rimage,0,6)==="image/" ? (string)$rimage : "image/".$rimage;
 	$reward_image_url = catalog_local_image_path($reward_image_path)!==null && is_file(__DIR__."/".$reward_image_path)
 		? catalog_product_image($reward_image_path) : catalog_image_placeholder();
