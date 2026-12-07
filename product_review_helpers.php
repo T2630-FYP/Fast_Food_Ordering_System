@@ -85,9 +85,10 @@ function product_reviews_menu_data($connect,$products,$customer_id=null)
 	try
 	{
 		$placeholders = implode(",",array_fill(0,count($ids),"?"));
-		$stmt = $connect->prepare("SELECT review_product,COUNT(*) AS review_count,AVG(review_rating) AS average_rating
+		$stmt = $connect->prepare("SELECT review_product,COUNT(*) AS review_count,AVG(review_rating) AS average_rating,
+			MAX(CASE WHEN review_customer=? THEN 1 ELSE 0 END) AS reviewed_by_customer
 			FROM product_review WHERE review_product IN ($placeholders) GROUP BY review_product");
-		$stmt->execute($ids);
+		$stmt->execute(array_merge(array($customer_id ?? 0),$ids));
 		$data["summaries"] = array_column($stmt->get_result()->fetch_all(MYSQLI_ASSOC),null,"review_product");
 		$stmt->close();
 
@@ -95,6 +96,7 @@ function product_reviews_menu_data($connect,$products,$customer_id=null)
 		{
 			$product_id = $data["selected"]["product_id"];
 			$count = (int)($data["summaries"][$product_id]["review_count"] ?? 0);
+			$data["already_reviewed"] = (bool)($data["summaries"][$product_id]["reviewed_by_customer"] ?? false);
 			$per_page = 10;
 			$data["pages"] = max(1,(int)ceil($count/$per_page));
 			$requested = filter_var($_GET["review_page"] ?? 1,FILTER_VALIDATE_INT);
@@ -108,14 +110,6 @@ function product_reviews_menu_data($connect,$products,$customer_id=null)
 			$data["entries"] = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
 			$stmt->close();
 
-			if($customer_id!==null)
-			{
-				$stmt = $connect->prepare("SELECT 1 FROM product_review WHERE review_customer=? AND review_product=?");
-				$stmt->bind_param("is",$customer_id,$product_id);
-				$stmt->execute();
-				$data["already_reviewed"] = (bool)$stmt->get_result()->fetch_row();
-				$stmt->close();
-			}
 		}
 	}
 	catch(mysqli_sql_exception $error)
@@ -132,10 +126,11 @@ function product_reviews_card_link($data,$product,$menu,$category,$search)
 	$summary = $data["summaries"][$product["product_id"]] ?? null;
 	$count = (int)($summary["review_count"] ?? 0);
 	$label = $count>0 ? number_format((float)$summary["average_rating"],1)."/5 · ".$count." ".($count===1 ? "review" : "reviews") : "No reviews yet";
+	$action = $menu==="category.php" && empty($summary["reviewed_by_customer"]) ? "Review" : "View reviews";
 	?>
-	<a class="eo-review-link" href="<?php echo catalog_h(product_reviews_menu_url($menu,$category,$search,$product["product_id"])); ?>">
-		<span class="eo-review-star" aria-hidden="true">&#9733;</span>
-		<?php echo catalog_h($label); ?><span class="eo-review-sr-only"> for <?php echo catalog_h($product["product_name"]); ?></span>
+	<a class="eo-review-link" data-review-open="<?php echo catalog_h($product["product_id"]); ?>" href="<?php echo catalog_h(product_reviews_menu_url($menu,$category,$search,$product["product_id"])); ?>">
+		<span class="eo-review-summary"><span class="eo-review-star" aria-hidden="true"><?php echo $count>0 ? "&#9733;" : "&#9734;"; ?></span> <?php echo catalog_h($label); ?></span>
+		<span class="eo-review-action"><?php echo $action; ?><span class="eo-review-sr-only"> for <?php echo catalog_h($product["product_name"]); ?></span> <span aria-hidden="true">›</span></span>
 	</a>
 	<?php
 }
@@ -147,11 +142,12 @@ function product_reviews_panel($data,$menu,$category,$search,$token=null,$feedba
 	$focus_url = product_reviews_menu_url($menu,$category,$search,$product_id);
 	if(($feedback["product"] ?? "")!==$product_id) $feedback = null;
 	?>
-	<section id="product-reviews" class="eo-review-panel" aria-labelledby="product-reviews-title">
+	<dialog id="product-reviews" class="eo-review-panel" data-review-product="<?php echo catalog_h($product_id); ?>" aria-labelledby="product-reviews-title" open>
 		<header class="eo-review-header">
-			<h2 id="product-reviews-title"><?php echo catalog_h($data["selected"]["product_name"]); ?> reviews</h2>
-			<a href="<?php echo catalog_h(product_reviews_menu_url($menu,$category,$search)); ?>">Back to menu items</a>
+			<h2 id="product-reviews-title" tabindex="-1"><?php echo catalog_h($data["selected"]["product_name"]); ?> reviews</h2>
+			<a class="eo-review-close" data-review-close href="<?php echo catalog_h(product_reviews_menu_url($menu,$category,$search)); ?>" aria-label="Close reviews">&times;</a>
 		</header>
+		<div class="eo-review-body">
 		<?php if(!$data["available"]) { ?>
 			<p role="status">Reviews are temporarily unavailable.</p>
 		<?php } else { ?>
@@ -195,13 +191,14 @@ function product_reviews_panel($data,$menu,$category,$search,$token=null,$feedba
 				</ul>
 				<?php if($data["pages"]>1) { ?>
 					<nav class="eo-review-pagination" aria-label="Review pages">
-						<?php if($data["page"]>1) { ?><a href="<?php echo catalog_h(product_reviews_menu_url($menu,$category,$search,$product_id,$data["page"]-1)); ?>">Previous</a><?php } ?>
+						<?php if($data["page"]>1) { ?><a data-review-page href="<?php echo catalog_h(product_reviews_menu_url($menu,$category,$search,$product_id,$data["page"]-1)); ?>">Previous</a><?php } ?>
 						<span>Page <?php echo $data["page"]; ?> of <?php echo $data["pages"]; ?></span>
-						<?php if($data["page"]<$data["pages"]) { ?><a href="<?php echo catalog_h(product_reviews_menu_url($menu,$category,$search,$product_id,$data["page"]+1)); ?>">Next</a><?php } ?>
+						<?php if($data["page"]<$data["pages"]) { ?><a data-review-page href="<?php echo catalog_h(product_reviews_menu_url($menu,$category,$search,$product_id,$data["page"]+1)); ?>">Next</a><?php } ?>
 					</nav>
 				<?php } ?>
 			<?php } ?>
 		<?php } ?>
-	</section>
+		</div>
+	</dialog>
 	<?php
 }

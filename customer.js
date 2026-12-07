@@ -1343,6 +1343,111 @@
     refresh();
 })();
 
+// ===== PRODUCT REVIEWS =====
+(function () {
+    const menu = document.querySelector('.eo-customer-menu .eo-menu, .eo-guest-menu .eo-menu');
+    if (!menu || typeof HTMLDialogElement === 'undefined' || !HTMLDialogElement.prototype.showModal) return;
+
+    let dialog = null;
+    let loading = false;
+    const cardLink = (root, product) => [...root.querySelectorAll('[data-review-open]')]
+        .find(link => link.dataset.reviewOpen === product);
+
+    function showReview(panel) {
+        dialog = panel;
+        panel.removeAttribute('open');
+        panel.addEventListener('close', () => {
+            if (new URL(location.href).searchParams.has('reviews')) {
+                history.replaceState(history.state, '', panel.querySelector('[data-review-close]').href);
+            }
+            panel.remove();
+            dialog = null;
+            cardLink(menu, panel.dataset.reviewProduct)?.focus({ preventScroll: true });
+        }, { once: true });
+        panel.showModal();
+        panel.querySelector('h2').focus({ preventScroll: true });
+    }
+
+    async function loadReview(url, formData) {
+        const previous = dialog;
+        const response = await fetch(url, formData ? { method: 'POST', body: formData } : { cache: 'no-store' });
+        if (!response.ok) throw new Error('Review page unavailable');
+        if (dialog !== previous) return;
+        const incoming = new DOMParser().parseFromString(await response.text(), 'text/html');
+        if (dialog !== previous) return;
+        const panel = incoming.querySelector('dialog[data-review-product]');
+        if (!panel) {
+            location.assign(response.url);
+            return;
+        }
+
+        const oldLink = cardLink(menu, panel.dataset.reviewProduct);
+        const newLink = cardLink(incoming, panel.dataset.reviewProduct);
+        if (oldLink && newLink) oldLink.replaceWith(newLink);
+        if (previous) {
+            previous.replaceChildren(...panel.childNodes);
+            const feedback = previous.querySelector('.eo-review-feedback');
+            const focus = feedback || previous.querySelector('h2');
+            focus.tabIndex = -1;
+            focus.focus({ preventScroll: true });
+        } else {
+            menu.append(panel);
+            showReview(panel);
+        }
+    }
+
+    menu.addEventListener('click', async event => {
+        const link = event.target.closest('a[data-review-open], a[data-review-close], a[data-review-page]');
+        if (!link || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey ||
+            event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        if (link.hasAttribute('data-review-close')) {
+            dialog?.close();
+            return;
+        }
+        if (loading) return;
+        loading = true;
+        try {
+            await loadReview(link.href);
+        } catch {
+            location.assign(link.href);
+        } finally {
+            loading = false;
+        }
+    });
+
+    menu.addEventListener('submit', async event => {
+        const form = event.target;
+        if (!dialog?.contains(form) || !form.matches('.eo-review-form') || !event.submitter) return;
+        event.preventDefault();
+        if (loading) return;
+        loading = true;
+        const submit = event.submitter;
+        const data = new FormData(form, submit);
+        submit.disabled = true;
+        try {
+            await loadReview(form.action, data);
+        } catch {
+            if (form.isConnected) {
+                let feedback = form.querySelector('.eo-review-submit-error');
+                if (!feedback) {
+                    feedback = document.createElement('p');
+                    feedback.className = 'eo-review-feedback eo-review-submit-error';
+                    feedback.setAttribute('role', 'alert');
+                    form.prepend(feedback);
+                }
+                feedback.textContent = 'The review result could not be loaded. Reopen reviews to check whether it was posted.';
+            }
+        } finally {
+            loading = false;
+            submit.disabled = false;
+        }
+    });
+
+    const requested = menu.querySelector('dialog[data-review-product]');
+    if (requested) showReview(requested);
+})();
+
 // ===== CUSTOMER ORDER HISTORY DATE FILTER =====
 (function () {
     "use strict";

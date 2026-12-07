@@ -98,8 +98,8 @@ if($selected_category!=="")
 <title>Menu</title>
 <link rel="stylesheet" href="public.css?v=20261024-shell1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@600&amp;display=swap">
-<link rel="stylesheet" href="customer.css?v=20261208-product-reviews">
-<script src="customer.js?v=20261028-menu-cart2" defer></script>
+<link rel="stylesheet" href="customer.css?v=20261208-review-controls">
+<script src="customer.js?v=20261208-review-dialog" defer></script>
 </head>
 
 <body>

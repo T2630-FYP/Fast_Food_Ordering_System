@@ -49,8 +49,8 @@ $result_title = $selected_category!=="" ? $category_lookup[$selected_category]["
 <link rel="icon" type="image/jpeg" href="image/logo.jpg">
 <link rel="stylesheet" href="public.css?v=20261024-shell1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@600&amp;display=swap">
-<link rel="stylesheet" href="customer.css?v=20261208-product-reviews">
-<script src="customer.js?v=20261028-consolidated1" defer></script>
+<link rel="stylesheet" href="customer.css?v=20261208-review-controls">
+<script src="customer.js?v=20261208-review-dialog" defer></script>
 </head>
 <body class="eo-guest" data-session-aware>
 <?php easyorder_render_customer_header(); ?>
