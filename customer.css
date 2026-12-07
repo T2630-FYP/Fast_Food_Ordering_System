@@ -3579,3 +3579,123 @@ body.customer-checkout-page { background: #FCF8F2; }
 @media (max-width: 540px) {
     #main.eo-wallet-pin-recovery .eo-wallet-pin-back { padding: 8px 15px; }
 }
+
+/* Order Details layout builds on the existing order and payment styles in public.css. */
+.eo-order-details .order-details-card {
+    padding: 26px;
+}
+
+.eo-order-details .order-page-heading {
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 14px 24px;
+    margin: 0 0 18px;
+}
+
+.eo-order-details .order-page-heading .section-title {
+    margin: 0;
+    text-decoration: none;
+}
+
+.eo-order-details .order-heading-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 11px 20px;
+    border-radius: 5px;
+    background-color: #C8102E;
+    color: #FFFFFF;
+    text-decoration: none;
+}
+
+.eo-order-details .order-heading-link:hover {
+    background-color: #9E0B22;
+}
+
+.eo-order-details .order-heading-link span {
+    font-size: 1.3em;
+    line-height: 1;
+}
+
+.eo-order-details .order-details-header {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px 20px;
+    margin: 0 0 26px;
+    padding: 16px 20px;
+    border: 1px solid #E9D4B9;
+    border-radius: 8px;
+}
+
+.eo-order-details .order-details-date {
+    display: grid;
+    gap: 4px;
+    color: #333333;
+    font-size: 8pt;
+}
+
+.eo-order-details .order-details-date strong {
+    font-size: 14pt;
+}
+
+.eo-order-details .order-details-statuses {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    min-height: 38px;
+    padding-left: 20px;
+    border-left: 1px solid #E9D4B9;
+}
+
+.eo-order-details .order-details-section {
+    border-bottom: 0;
+    padding-bottom: 0;
+}
+
+.eo-order-details .order-items-table {
+    border-collapse: separate;
+    border-spacing: 0;
+    overflow: hidden;
+}
+
+.eo-order-details .order-items-table th:first-child { width: 48%; }
+.eo-order-details .order-items-table th:nth-child(2) { width: 20%; }
+.eo-order-details .order-items-table th:nth-child(3) { width: 15%; }
+.eo-order-details .order-items-table th:nth-child(4) { width: 17%; }
+
+.eo-order-details .order-items-table :is(th, td):nth-child(2),
+.eo-order-details .order-items-table :is(th, td):nth-child(3),
+.eo-order-details .order-items-table .order-items-empty {
+    text-align: center;
+}
+
+.eo-order-details .order-information-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.eo-order-details .order-total-panel {
+    width: calc((100% - 20px) / 2);
+    min-width: min(280px, 100%);
+}
+
+.eo-order-details .order-details-actions {
+    flex-wrap: wrap;
+    justify-content: center;
+}
+
+.eo-order-details .order-unavailable-card {
+    margin: 0;
+}
+
+@media (max-width: 720px) {
+    .eo-order-details .order-details-header,
+    .eo-order-details .order-information-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .eo-order-details .order-details-statuses {
+        justify-content: flex-start;
+        padding: 12px 0 0;
+        border-top: 1px solid #E9D4B9;
+        border-left: 0;
+    }
+}
