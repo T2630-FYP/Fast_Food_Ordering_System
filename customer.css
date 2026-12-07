@@ -3686,6 +3686,77 @@ body.customer-checkout-page { background: #FCF8F2; }
     margin: 0;
 }
 
+/* Product reviews on the customer and guest menus. */
+.eo-menu .eo-review-link {
+    display: inline-flex;
+    align-self: flex-start;
+    align-items: center;
+    gap: 5px;
+    margin: 2px 0 12px;
+    color: #9E0B22;
+    font-size: 13px;
+    font-weight: 700;
+}
+.eo-menu .eo-review-star { color: #9a6100; }
+.eo-menu .eo-review-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+.eo-menu .eo-review-panel {
+    box-sizing: border-box;
+    padding: 24px;
+    margin: 0 0 22px;
+    border: 1px solid #e9dbd2;
+    border-radius: 12px;
+    background: #fff;
+    color: #371c23;
+    scroll-margin-top: 16px;
+}
+.eo-menu .eo-review-header,
+.eo-menu .eo-review-entry-meta,
+.eo-menu .eo-review-pagination {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+.eo-menu .eo-review-header h2 { margin: 0; font-size: 20px; }
+.eo-menu .eo-review-panel a { color: #9E0B22; }
+.eo-menu .eo-review-form {
+    display: grid;
+    justify-items: start;
+    gap: 8px;
+    margin: 18px 0;
+}
+.eo-menu .eo-review-form fieldset { margin: 0 0 6px; padding: 0; border: 0; }
+.eo-menu .eo-review-form legend,
+.eo-menu .eo-review-form > label { font-size: 14px; font-weight: 700; }
+.eo-menu .eo-review-ratings { display: flex; flex-wrap: wrap; gap: 6px 14px; padding-top: 6px; }
+.eo-menu .eo-review-ratings label { display: inline-flex; gap: 4px; align-items: center; font-size: 14px; }
+.eo-menu .eo-review-ratings input { accent-color: #C8102E; }
+.eo-menu .eo-review-form textarea {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 560px;
+    resize: vertical;
+    font: inherit;
+}
+.eo-menu .eo-review-form button { cursor: pointer; }
+.eo-menu .eo-review-feedback { color: #8f1025; }
+.eo-menu .eo-review-feedback[role="status"] { color: #176b35; }
+.eo-menu .eo-review-list { list-style: none; margin: 14px 0 0; padding: 0; }
+.eo-menu .eo-review-list li { border-top: 1px solid #ede4de; padding: 12px 0; }
+.eo-menu .eo-review-entry-meta { font-size: 14px; }
+.eo-menu .eo-review-entry-meta strong { color: #9a6100; }
+.eo-menu .eo-review-list p { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.eo-menu .eo-review-empty { margin-bottom: 0; }
+.eo-menu .eo-review-pagination { justify-content: flex-start; padding-top: 10px; }
+
 @media (max-width: 720px) {
     .eo-order-details .order-details-header,
     .eo-order-details .order-information-grid {

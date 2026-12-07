@@ -2,6 +2,7 @@
 require_once(__DIR__."/dataconnection.php");
 require_once(__DIR__."/customer_navigation.php");
 require_once(__DIR__."/product_catalog_helpers.php");
+require_once(__DIR__."/product_review_helpers.php");
 header("Cache-Control: private, no-store, no-cache, must-revalidate, max-age=0");
 header("Vary: Cookie");
 
@@ -35,6 +36,7 @@ mysqli_stmt_execute($stmt);
 $result = mysqli_stmt_get_result($stmt);
 $products = mysqli_fetch_all($result,MYSQLI_ASSOC);
 mysqli_stmt_close($stmt);
+$reviews = product_reviews_menu_data($connect,$products);
 
 $result_title = $selected_category!=="" ? $category_lookup[$selected_category]["category_name"] : "All menu items";
 ?>
@@ -47,7 +49,7 @@ $result_title = $selected_category!=="" ? $category_lookup[$selected_category]["
 <link rel="icon" type="image/jpeg" href="image/logo.jpg">
 <link rel="stylesheet" href="public.css?v=20261024-shell1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@600&amp;display=swap">
-<link rel="stylesheet" href="customer.css?v=20261029-menu-label1">
+<link rel="stylesheet" href="customer.css?v=20261208-product-reviews">
 <script src="customer.js?v=20261028-consolidated1" defer></script>
 </head>
 <body class="eo-guest" data-session-aware>
@@ -95,6 +97,7 @@ $result_title = $selected_category!=="" ? $category_lookup[$selected_category]["
 <p><?php echo count($products); ?> item<?php echo count($products)===1 ? "" : "s"; ?> found.</p>
 </div>
 <?php if(count($products)>0) { ?>
+<?php product_reviews_panel($reviews,"guest_menu.php",$selected_category,$search_term); ?>
 <div class="eo-menu-products">
 <?php foreach($products as $product) { ?>
 <article class="eo-menu-food">
@@ -105,6 +108,7 @@ $result_title = $selected_category!=="" ? $category_lookup[$selected_category]["
 <p class="eo-menu-food-category"><?php echo catalog_h($product["product_category"]); ?></p>
 <h3><?php echo catalog_h($product["product_name"]); ?></h3>
 <p class="eo-menu-food-description"><?php echo catalog_h($product["product_desc"]); ?></p>
+<?php product_reviews_card_link($reviews,$product,"guest_menu.php",$selected_category,$search_term); ?>
 <div class="food-card-bottom">
 <p class="eo-menu-food-price">RM <?php echo number_format((float)$product["product_price"],2); ?></p>
 </div>
