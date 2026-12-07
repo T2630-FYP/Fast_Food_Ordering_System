@@ -24,31 +24,18 @@ if(isset($_SESSION["customer_id"]))
 }
 
 // Public queries contain no stock counts; customer actions remain on protected pages.
-$stmt = mysqli_prepare($connect,"SELECT p.product_name,p.product_desc,p.product_image,p.product_category,p.product_price
+$stmt = mysqli_prepare($connect,"SELECT p.product_id,c.category_id,p.product_name,p.product_desc,p.product_image,p.product_category,p.product_price
 	FROM product p INNER JOIN category c ON c.category_name=p.product_category
 	WHERE p.product_status IN ('Active','Out of Stock') AND c.category_status='Active'
 	AND (?='' OR c.category_id=?)
 	AND (?='' OR p.product_name LIKE CONCAT('%',?,'%') OR p.product_desc LIKE CONCAT('%',?,'%'))
-	ORDER BY c.category_id,
-	CASE p.product_name
-		WHEN 'Hot & Spicy (1 pc)' THEN 1
-		WHEN 'Original Recipe (1 pc)' THEN 2
-		WHEN 'Nuggets (6 pcs)' THEN 3
-		WHEN 'Crispy Tenders (3 pcs)' THEN 4
-		WHEN 'French Fries' THEN 1
-		WHEN 'Cheezy Wedges' THEN 2
-		WHEN 'Onion Rings' THEN 3
-		WHEN 'Corn Cup' THEN 4
-		WHEN 'Ice Cream Cone' THEN 1
-		WHEN 'Chocolate Sundae' THEN 2
-		WHEN 'Apple Pie' THEN 3
-		ELSE 1000
-	END,p.product_name");
+	ORDER BY p.display_order,p.product_id");
 mysqli_stmt_bind_param($stmt,"sssss",$selected_category,$selected_category,$search_term,$search_term,$search_term);
 mysqli_stmt_execute($stmt);
 $result = mysqli_stmt_get_result($stmt);
 $products = mysqli_fetch_all($result,MYSQLI_ASSOC);
 mysqli_stmt_close($stmt);
+
 $result_title = $selected_category!=="" ? $category_lookup[$selected_category]["category_name"] : "All menu items";
 ?>
 <!DOCTYPE html>

@@ -16,12 +16,14 @@ unset($_SESSION["menu_cart_feedback"]);
 
 $categories = array();
 $category_lookup = array();
-$category_result = mysqli_query($connect,"SELECT category_id,category_name,category_image FROM category WHERE category_status='Active' ORDER BY category_id");
+$category_result = mysqli_query($connect,"SELECT category_id,category_name,category_image FROM category WHERE category_status='Active' ORDER BY display_order,category_id");
 while($category = mysqli_fetch_assoc($category_result))
 {
 	$categories[] = $category;
 	$category_lookup[$category["category_id"]] = $category;
 }
+
+
 
 $selected_category = trim((string)($_GET["category"] ?? ""));
 if($selected_category!=="" && !isset($category_lookup[$selected_category]))
@@ -45,21 +47,7 @@ $product_sql = "SELECT p.product_id,p.product_name,p.product_desc,p.product_imag
 	AND p.product_status IN ('Active','Out of Stock')
 	AND (?='' OR c.category_id=?)
 	AND (?='' OR p.product_name LIKE CONCAT('%',?,'%') OR p.product_desc LIKE CONCAT('%',?,'%'))
-	ORDER BY c.category_id,
-	CASE p.product_name
-		WHEN 'Hot & Spicy (1 pc)' THEN 1
-		WHEN 'Original Recipe (1 pc)' THEN 2
-		WHEN 'Nuggets (6 pcs)' THEN 3
-		WHEN 'Crispy Tenders (3 pcs)' THEN 4
-		WHEN 'French Fries' THEN 1
-		WHEN 'Cheezy Wedges' THEN 2
-		WHEN 'Onion Rings' THEN 3
-		WHEN 'Corn Cup' THEN 4
-		WHEN 'Ice Cream Cone' THEN 1
-		WHEN 'Chocolate Sundae' THEN 2
-		WHEN 'Apple Pie' THEN 3
-		ELSE 1000
-	END,p.product_name";
+	ORDER BY p.display_order,p.product_id";
 $product_stmt = mysqli_prepare($connect,$product_sql);
 mysqli_stmt_bind_param($product_stmt,"sssss",$selected_category,$selected_category,$search_term,$search_term,$search_term);
 mysqli_stmt_execute($product_stmt);
@@ -70,6 +58,7 @@ while($product = mysqli_fetch_assoc($product_result))
 	$products[] = $product;
 }
 mysqli_stmt_close($product_stmt);
+
 
 $result_label = "All menu items";
 if($selected_category!=="")
