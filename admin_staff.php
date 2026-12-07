@@ -1,103 +1,55 @@
 <?php
 
-// Block this page unless a valid administrator session is available.
-session_start();
-if(!isset($_SESSION["admin_id"]))
-{
-	header("Location: admin_login.php");
-	exit();
-}
-
-include("dataconnection.php");
+// Authenticate the current database identity before any page query or action.
+require_once(__DIR__."/admin_auth.php");
+$admin_identity = easyorder_admin_require_login(true);
+easyorder_admin_require_permission("staff");
 require_once("admin_shell.php");
+require_once(__DIR__."/account_form_helpers.php");
+header("Cache-Control: private, no-store");
 require_once("email_helpers.php");
 
-$staff_roles = array("Manager","Cashier","Chef","Delivery");
+$staff_roles = array("Super Admin","Admin");
+$current_staff_id = (string)$admin_identity["staff_id"];
+$can_manage_staff = easyorder_admin_can("staff");
 
-// Refresh the signed-in role from the database before enforcing staff-management permissions.
-$current_staff_id = (string)$_SESSION["admin_id"];
-$role_stmt = mysqli_prepare($connect,"SELECT staff_role FROM staff WHERE staff_id=? AND staff_isDelete=0 LIMIT 1");
-mysqli_stmt_bind_param($role_stmt,"s",$current_staff_id);
-mysqli_stmt_execute($role_stmt);
-$role_result = mysqli_stmt_get_result($role_stmt);
-$current_staff_row = mysqli_fetch_assoc($role_result) ?: null;
-mysqli_stmt_close($role_stmt);
-$current_staff_role = (string)($current_staff_row["staff_role"] ?? "");
-$_SESSION["admin_role"] = $current_staff_role;
-$can_manage_staff = $current_staff_role==="Manager";
-
-// Staff account data and actions belong exclusively to Super Admins.
-if(!$can_manage_staff)
-{
-	$_SESSION["admin_authorization_flash"] = array("type"=>"error","message"=>"Only a Super Admin can access Staff management.");
-	header("Location: admin_dashboard.php",true,303);
-	exit();
-}
-
-// Protect staff account changes against cross-site request forgery.
 if(empty($_SESSION["admin_staff_csrf"]))
 {
 	$_SESSION["admin_staff_csrf"] = bin2hex(random_bytes(32));
 }
 $staff_csrf = $_SESSION["admin_staff_csrf"];
 
-// Escape database and form values before placing them in HTML.
 function admin_staff_html($value)
 {
 	return htmlspecialchars((string)$value,ENT_QUOTES,"UTF-8");
 }
 
-// Keep the Manager database value while presenting its Super Admin meaning.
 function admin_staff_role_label($role)
 {
-	return (string)$role==="Manager" ? "Super Admin" : (string)$role;
+	return (string)$role;
 }
 
-// Use a flash message and redirect so refreshing never repeats a staff change.
-function admin_staff_redirect($type,$message,$location="admin_staff.php")
+// Keep editor requests on the same filtered list; never accept a redirect URL.
+function admin_staff_location($editor = array())
 {
+	$params = array();
+	foreach(array("search","role","status") as $key)
+	{
+		$value = $_GET[$key] ?? "";
+		if(is_string($value) && $value!=="") $params[$key] = substr($value,0,200);
+	}
+	$params = array_merge($params,$editor);
+	return "admin_staff.php".($params ? "?".http_build_query($params) : "");
+}
+
+function admin_staff_redirect($type,$message,$location=null)
+{
+	if($location===null) $location = admin_staff_location();
 	$_SESSION["admin_staff_flash"] = array("type"=>$type,"message"=>$message);
 	header("Location: ".$location,true,303);
 	exit();
 }
 
-// Lock the active Manager rows before a role change or deletion so concurrent
-// requests cannot remove every Manager from the system.
-function admin_staff_lock_management_context($connect,$current_staff_id,$target_staff_id)
-{
-	$manager_ids = array();
-	$manager_stmt = mysqli_prepare($connect,"SELECT staff_id FROM staff WHERE staff_role='Manager' AND staff_isDelete=0 FOR UPDATE");
-	if(!$manager_stmt || !mysqli_stmt_execute($manager_stmt))
-	{
-		if($manager_stmt) mysqli_stmt_close($manager_stmt);
-		return null;
-	}
-	$manager_result = mysqli_stmt_get_result($manager_stmt);
-	while($manager_row = mysqli_fetch_assoc($manager_result))
-	{
-		$manager_ids[] = (string)$manager_row["staff_id"];
-	}
-	mysqli_stmt_close($manager_stmt);
-
-	$target_stmt = mysqli_prepare($connect,"SELECT staff_role FROM staff WHERE staff_id=? AND staff_isDelete=0 LIMIT 1 FOR UPDATE");
-	if(!$target_stmt)
-	{
-		return null;
-	}
-	mysqli_stmt_bind_param($target_stmt,"s",$target_staff_id);
-	mysqli_stmt_execute($target_stmt);
-	$target_result = mysqli_stmt_get_result($target_stmt);
-	$target_row = mysqli_fetch_assoc($target_result) ?: null;
-	mysqli_stmt_close($target_stmt);
-
-	return array(
-		"actor_is_manager"=>in_array((string)$current_staff_id,$manager_ids,true),
-		"manager_count"=>count($manager_ids),
-		"target_role"=>(string)($target_row["staff_role"] ?? "")
-	);
-}
-
-// Keep the existing staff lifecycle while validating all writes on the server.
 if($_SERVER["REQUEST_METHOD"]==="POST")
 {
 	$submitted_token = (string)($_POST["csrf_token"] ?? "");
@@ -105,208 +57,97 @@ if($_SERVER["REQUEST_METHOD"]==="POST")
 	{
 		admin_staff_redirect("error","The request expired. Please refresh the page and try again.");
 	}
-
 	$action = (string)($_POST["action"] ?? "");
-	if($action==="save_staff")
+	if($action==="set_staff_status")
 	{
-		$mode = (string)($_POST["mode"] ?? "add");
-		$staff_id = strtoupper(trim((string)($_POST["staff_id"] ?? "")));
-		$staff_name = trim((string)($_POST["staff_name"] ?? ""));
-		$staff_role = trim((string)($_POST["staff_role"] ?? ""));
-		$staff_email = trim((string)($_POST["staff_email"] ?? ""));
-		$staff_phone = trim((string)($_POST["staff_phone"] ?? ""));
-		$staff_password = (string)($_POST["staff_password"] ?? "");
-		$confirm_password = (string)($_POST["confirm_password"] ?? "");
-		$editor_location = $mode==="update" ? "admin_staff.php?edit=".rawurlencode($staff_id)."#staff-editor" : "admin_staff.php#staff-editor";
-
-		if(!in_array($mode,array("add","update"),true) || preg_match("/^[A-Z0-9]{1,5}$/",$staff_id)!==1)
-		{
-			admin_staff_redirect("error","Enter a valid Staff ID using up to 5 letters or numbers.",$editor_location);
-		}
-		if(strlen($staff_name)<2 || strlen($staff_name)>100 || !in_array($staff_role,$staff_roles,true))
-		{
-			admin_staff_redirect("error","Enter a valid staff name and role.",$editor_location);
-		}
-		if(!filter_var($staff_email,FILTER_VALIDATE_EMAIL) || strlen($staff_email)>100)
-		{
-			admin_staff_redirect("error","Enter a valid staff email address.",$editor_location);
-		}
-		if(preg_match("/^\d{9,15}$/",$staff_phone)!==1)
-		{
-			admin_staff_redirect("error","Enter a phone number containing 9 to 15 digits.",$editor_location);
-		}
-		if($mode==="add" && (strlen($staff_password)<8 || strlen($staff_password)>50))
-		{
-			admin_staff_redirect("error","Use a password containing 8 to 50 characters.",$editor_location);
-		}
-		if($mode==="add" && ($confirm_password==="" || !hash_equals($staff_password,$confirm_password)))
-		{
-			admin_staff_redirect("error","The password and confirmation do not match.",$editor_location);
-		}
-
-		// The database unique key covers active and soft-deleted staff accounts.
-		$email_stmt = mysqli_prepare($connect,"SELECT staff_id FROM staff WHERE staff_email=? AND staff_id<>? LIMIT 1");
-		mysqli_stmt_bind_param($email_stmt,"ss",$staff_email,$staff_id);
-		mysqli_stmt_execute($email_stmt);
-		$email_result = mysqli_stmt_get_result($email_stmt);
-		$email_exists = mysqli_fetch_assoc($email_result)!==null;
-		mysqli_stmt_close($email_stmt);
-		if($email_exists)
-		{
-			admin_staff_redirect("error","This staff email is already registered.",$editor_location);
-		}
-
-		if($mode==="update")
-		{
-			$staff_saved = false;
-			$update_error = "";
-			mysqli_begin_transaction($connect);
-			try
-			{
-				$lock_context = admin_staff_lock_management_context($connect,$current_staff_id,$staff_id);
-				if(!$lock_context || !$lock_context["actor_is_manager"])
-				{
-					$update_error = "Only a current Super Admin can update staff accounts.";
-				}
-				else if($lock_context["target_role"]==="")
-				{
-					$update_error = "The selected staff account is no longer available.";
-				}
-				else if($lock_context["target_role"]==="Manager" && $staff_role!=="Manager" && $lock_context["manager_count"]<=1)
-				{
-					$update_error = "The last active Super Admin cannot be assigned another role.";
-				}
-				else
-				{
-					// Existing passwords are changed only by their signed-in owner after current-password verification.
-					$save_stmt = mysqli_prepare($connect,"UPDATE staff SET staff_name=?,staff_role=?,staff_email=?,staff_phone=? WHERE staff_id=? AND staff_isDelete=0");
-					mysqli_stmt_bind_param($save_stmt,"sssss",$staff_name,$staff_role,$staff_email,$staff_phone,$staff_id);
-					$staff_saved = mysqli_stmt_execute($save_stmt);
-					mysqli_stmt_close($save_stmt);
-				}
-
-				if($staff_saved)
-				{
-					mysqli_commit($connect);
-				}
-				else
-				{
-					mysqli_rollback($connect);
-				}
-			}
-			catch(Throwable $error)
-			{
-				mysqli_rollback($connect);
-				$update_error = "The staff account could not be updated.";
-			}
-
-			if($update_error!=="")
-			{
-				admin_staff_redirect("error",$update_error,$editor_location);
-			}
-			if($staff_saved && hash_equals((string)$_SESSION["admin_id"],$staff_id))
-			{
-				$_SESSION["admin_name"] = $staff_name;
-				$_SESSION["admin_role"] = $staff_role;
-				if($staff_role!=="Manager")
-				{
-					unset($_SESSION["admin_staff_flash"]);
-					$_SESSION["admin_authorization_flash"] = array("type"=>"success","message"=>"Your account was updated. Staff management is now limited to Super Admins.");
-					header("Location: admin_dashboard.php",true,303);
-					exit();
-				}
-			}
-			admin_staff_redirect($staff_saved ? "success" : "error",$staff_saved ? "Staff account updated successfully." : "The staff account could not be updated.");
-		}
-
-		$id_stmt = mysqli_prepare($connect,"SELECT staff_id FROM staff WHERE staff_id=? LIMIT 1");
-		mysqli_stmt_bind_param($id_stmt,"s",$staff_id);
-		mysqli_stmt_execute($id_stmt);
-		$id_result = mysqli_stmt_get_result($id_stmt);
-		$id_exists = mysqli_fetch_assoc($id_result)!==null;
-		mysqli_stmt_close($id_stmt);
-		if($id_exists)
-		{
-			admin_staff_redirect("error","This Staff ID is already registered.",$editor_location);
-		}
-
-		$save_stmt = mysqli_prepare($connect,"INSERT INTO staff(staff_id,staff_name,staff_role,staff_email,staff_phone,staff_password,staff_isDelete) VALUES(?,?,?,?,?,?,0)");
-		mysqli_stmt_bind_param($save_stmt,"ssssss",$staff_id,$staff_name,$staff_role,$staff_email,$staff_phone,$staff_password);
-		$staff_saved = mysqli_stmt_execute($save_stmt);
-		mysqli_stmt_close($save_stmt);
-		if($staff_saved)
-		{
-			$welcome_sent = easyorder_send_welcome_email($staff_email,$staff_name,"Administrator");
-			if(!$welcome_sent)
-			{
-				error_log("EasyOrder administrator welcome email could not be sent.");
-			}
-			admin_staff_redirect("success",$welcome_sent ? "Staff account added and the welcome email was sent." : "Staff account added. Email delivery is unavailable, but the account can be used now.");
-		}
-		admin_staff_redirect("error","The staff account could not be added.");
-	}
-
-	if($action==="delete_staff")
-	{
-		$staff_id = strtoupper(trim((string)($_POST["staff_id"] ?? "")));
-		if(preg_match("/^[A-Z0-9]{1,5}$/",$staff_id)!==1)
-		{
-			admin_staff_redirect("error","The selected staff account is invalid.");
-		}
-		if(hash_equals((string)$_SESSION["admin_id"],$staff_id))
-		{
-			admin_staff_redirect("error","You cannot remove the administrator account currently signed in.");
-		}
-
-		$staff_removed = false;
-		$delete_error = "";
-		mysqli_begin_transaction($connect);
+		$staff_id = is_string($_POST["staff_id"] ?? null) ? strtoupper(trim($_POST["staff_id"])) : "";
+		$staff_status = is_string($_POST["staff_status"] ?? null) ? $_POST["staff_status"] : "";
+		if(!preg_match('/^[A-Z0-9]{1,5}$/D',$staff_id) || !in_array($staff_status,array("Active","Inactive"),true))
+			admin_staff_redirect("error","Select a valid staff account and status.");
 		try
 		{
-			$lock_context = admin_staff_lock_management_context($connect,$current_staff_id,$staff_id);
-			if(!$lock_context || !$lock_context["actor_is_manager"])
+			easyorder_admin_staff_transaction($connect,function($context) use ($connect,$staff_id,$staff_status,$current_staff_id)
 			{
-				$delete_error = "Only a current Super Admin can remove staff accounts.";
-			}
-			else if($lock_context["target_role"]==="")
-			{
-				$delete_error = "The selected staff account is no longer available.";
-			}
-			else if($lock_context["target_role"]==="Manager" && $lock_context["manager_count"]<=1)
-			{
-				$delete_error = "The last active Super Admin cannot be removed.";
-			}
-			else
-			{
-				$delete_stmt = mysqli_prepare($connect,"UPDATE staff SET staff_isDelete=1 WHERE staff_id=? AND staff_isDelete=0");
-				mysqli_stmt_bind_param($delete_stmt,"s",$staff_id);
-				mysqli_stmt_execute($delete_stmt);
-				$staff_removed = mysqli_stmt_affected_rows($delete_stmt)===1;
-				mysqli_stmt_close($delete_stmt);
-			}
-
-			if($staff_removed)
-			{
-				mysqli_commit($connect);
-			}
-			else
-			{
-				mysqli_rollback($connect);
-			}
+				$target = $context["rows"][$staff_id] ?? null;
+				if(!$target) throw new RuntimeException("The selected staff account is no longer available.");
+				if($staff_id===$current_staff_id || $target["staff_role"]!=="Admin")
+					throw new RuntimeException("The signed-in Super Admin must remain Active.");
+				if($staff_status==="Active" && (int)$target["staff_isDelete"]===1 && $context["active_admins"]>=3)
+					throw new RuntimeException("All 3 Active Admin places are occupied. Set another Admin Inactive before activating this account.");
+				// Status management never writes another employee's personal details.
+				easyorder_admin_account_query($connect,"UPDATE staff SET staff_isDelete=? WHERE staff_id=?","is",array($staff_status==="Active" ? 0 : 1,$staff_id));
+			});
 		}
 		catch(Throwable $error)
 		{
-			mysqli_rollback($connect);
-			$delete_error = "The staff account could not be removed.";
+			admin_staff_redirect("error",$error instanceof mysqli_sql_exception ? "The account status could not be saved." : $error->getMessage());
 		}
-
-		if($delete_error!=="")
-		{
-			admin_staff_redirect("error",$delete_error);
-		}
-		admin_staff_redirect($staff_removed ? "success" : "error",$staff_removed ? "Staff account removed successfully." : "The staff account could not be removed.");
+		admin_staff_redirect("success","Staff account status updated successfully.");
 	}
-
+	if($action==="save_staff")
+	{
+		// Reject the former update endpoint, including forged personal fields.
+		if(($_POST["mode"] ?? "add")!=="add")
+			easyorder_admin_deny(403,"Staff maintain their own personal details from My Profile.");
+		$staff_name = trim((string)($_POST["staff_name"] ?? ""));
+		$staff_role = trim((string)($_POST["staff_role"] ?? ""));
+		$staff_email = trim((string)($_POST["staff_email"] ?? ""));
+		$staff_phone = easyorder_account_phone((string)($_POST["phone_country"] ?? ""),(string)($_POST["staff_phone"] ?? ""));
+		$staff_password = (string)($_POST["staff_password"] ?? "");
+		$confirm_password = (string)($_POST["confirm_password"] ?? "");
+		$editor_location = admin_staff_location(array("add"=>"1"))."#staff-editor";
+		if(strlen($staff_name)<2 || strlen($staff_name)>100 || $staff_role!=="Admin")
+			admin_staff_redirect("error","Enter a valid staff name and select the Admin role.",$editor_location);
+		if(!filter_var($staff_email,FILTER_VALIDATE_EMAIL) || strlen($staff_email)>100)
+			admin_staff_redirect("error","Enter a valid staff email address.",$editor_location);
+		if($staff_phone==="")
+			admin_staff_redirect("error","Select a country and enter a valid phone number.",$editor_location);
+		if(strlen($staff_password)<8 || strlen($staff_password)>50)
+			admin_staff_redirect("error","Use a password containing 8 to 50 characters.",$editor_location);
+		if($confirm_password==="" || !hash_equals($staff_password,$confirm_password))
+			admin_staff_redirect("error","The password and confirmation do not match.",$editor_location);
+		try
+		{
+			easyorder_admin_staff_transaction($connect,function($context) use ($connect,$staff_name,$staff_role,$staff_email,$staff_phone,$staff_password)
+			{
+				if($context["active_admins"]>=3) throw new RuntimeException("All 3 Admin places are occupied. Add an Admin only when a place is available.");
+				$staff_id = easyorder_admin_next_id($connect,"staff");
+				$duplicates = easyorder_admin_account_query($connect,"SELECT staff_id FROM staff WHERE staff_email=? LIMIT 1","s",array($staff_email));
+				if($duplicates["rows"]) throw new RuntimeException("This staff email is already registered.");
+				easyorder_admin_account_query($connect,"INSERT INTO staff(staff_id,staff_name,staff_role,staff_email,staff_phone,staff_password,staff_isDelete) VALUES(?,?,?,?,?,?,0)","ssssss",array($staff_id,$staff_name,$staff_role,$staff_email,$staff_phone,$staff_password));
+			});
+		}
+		catch(Throwable $error)
+		{
+			admin_staff_redirect("error",$error instanceof mysqli_sql_exception ? "The staff account could not be saved. Check the email address." : $error->getMessage(),$editor_location);
+		}
+		$welcome_sent = easyorder_send_welcome_email($staff_email,$staff_name,"Administrator");
+		if(!$welcome_sent) error_log("EasyOrder administrator welcome email could not be sent.");
+		admin_staff_redirect("success",$welcome_sent ? "Staff account added and the welcome email was sent." : "Staff account added. Email delivery is unavailable, but the account can be used now.");
+	}
+	if($action==="remove_staff")
+	{
+		$staff_id = strtoupper(trim((string)($_POST["staff_id"] ?? "")));
+		if(preg_match("/^[A-Z0-9]{1,5}$/",$staff_id)!==1) admin_staff_redirect("error","The selected staff account is invalid.");
+		try
+		{
+			easyorder_admin_staff_transaction($connect,function($context) use ($connect,$staff_id,$current_staff_id)
+			{
+				$target = $context["rows"][$staff_id] ?? null;
+				if(!$target) throw new RuntimeException("The selected staff account is no longer available.");
+				if($staff_id===$current_staff_id) throw new RuntimeException("You cannot deactivate or remove your signed-in account.");
+				if($target["staff_role"]!=="Admin") throw new RuntimeException("The unique Super Admin cannot be removed or deactivated.");
+				easyorder_admin_assert_account_removable($connect,"staff",$staff_id);
+				$result = easyorder_admin_account_query($connect,"DELETE FROM staff WHERE staff_id=?","s",array($staff_id));
+				if($result["affected"]!==1) throw new RuntimeException("The staff account could not be removed.");
+			});
+		}
+		catch(Throwable $error)
+		{
+			admin_staff_redirect("error",$error instanceof mysqli_sql_exception ? "The staff account could not be removed." : $error->getMessage());
+		}
+		admin_staff_redirect("success","Staff account permanently removed.");
+	}
 	admin_staff_redirect("error","The requested staff action is not supported.");
 }
 
@@ -315,24 +156,26 @@ unset($_SESSION["admin_staff_flash"]);
 
 $search = trim((string)($_GET["search"] ?? ""));
 $role_filter = trim((string)($_GET["role"] ?? ""));
+$status_filter = trim((string)($_GET["status"] ?? ""));
+if(!in_array($status_filter,array("","Active","Inactive"),true)) $status_filter = "";
 if($role_filter!=="" && !in_array($role_filter,$staff_roles,true))
 {
 	$role_filter = "";
 }
 
-// Search active staff by visible account details and optionally narrow by role.
+// Active and inactive accounts share the existing list, role and status filters.
 $like_search = "%".$search."%";
 $staff_stmt = mysqli_prepare($connect,
-	"SELECT staff_id,staff_name,staff_role,staff_email,staff_phone
+	"SELECT staff_id,staff_name,staff_role,staff_email,staff_phone,staff_isDelete
 	 FROM staff
-	 WHERE staff_isDelete=0
-	 AND (?='' OR staff_id LIKE ? OR staff_name LIKE ? OR staff_role LIKE ? OR staff_email LIKE ? OR staff_phone LIKE ?)
+	 WHERE (?='' OR staff_id LIKE ? OR staff_name LIKE ? OR staff_role LIKE ? OR staff_email LIKE ? OR staff_phone LIKE ?)
 	 AND (?='' OR staff_role=?)
+	 AND (?='' OR staff_isDelete=CASE WHEN ?='Active' THEN 0 ELSE 1 END)
 	 ORDER BY staff_name");
 $staff_accounts = array();
 if($staff_stmt)
 {
-	mysqli_stmt_bind_param($staff_stmt,"ssssssss",$search,$like_search,$like_search,$like_search,$like_search,$like_search,$role_filter,$role_filter);
+	mysqli_stmt_bind_param($staff_stmt,"ssssssssss",$search,$like_search,$like_search,$like_search,$like_search,$like_search,$role_filter,$role_filter,$status_filter,$status_filter);
 	mysqli_stmt_execute($staff_stmt);
 	$staff_result = mysqli_stmt_get_result($staff_stmt);
 	while($staff_row = mysqli_fetch_assoc($staff_result))
@@ -342,16 +185,16 @@ if($staff_stmt)
 	mysqli_stmt_close($staff_stmt);
 }
 
-// Load only the requested active staff account, without ever retrieving its password.
+// Staff account status can be managed without editing personal details.
 $editing_staff = null;
 $edit_id = strtoupper(trim((string)($_GET["edit"] ?? "")));
 if($edit_id!=="" && !$can_manage_staff)
 {
-	admin_staff_redirect("error","Only a Super Admin can edit staff accounts.");
+	admin_staff_redirect("error","Only a Super Admin can manage staff account status.");
 }
 if($edit_id!=="" && preg_match("/^[A-Z0-9]{1,5}$/",$edit_id)===1)
 {
-	$edit_stmt = mysqli_prepare($connect,"SELECT staff_id,staff_name,staff_role,staff_email,staff_phone FROM staff WHERE staff_id=? AND staff_isDelete=0 LIMIT 1");
+	$edit_stmt = mysqli_prepare($connect,"SELECT staff_id,staff_name,staff_role,staff_email,staff_phone,staff_isDelete FROM staff WHERE staff_id=? LIMIT 1");
 	mysqli_stmt_bind_param($edit_stmt,"s",$edit_id);
 	mysqli_stmt_execute($edit_stmt);
 	$edit_result = mysqli_stmt_get_result($edit_stmt);
@@ -359,11 +202,23 @@ if($edit_id!=="" && preg_match("/^[A-Z0-9]{1,5}$/",$edit_id)===1)
 	mysqli_stmt_close($edit_stmt);
 }
 
-// Managers may export the same filtered staff fields shown on this page.
+if(isset($_GET["edit"]) && !$editing_staff) admin_staff_redirect("error","The selected staff is unavailable.");
+$editor_open = $editing_staff!==null || isset($_GET["add"]);
+$editor_error = $editor_open && ($staff_flash["type"] ?? "")==="error";
+$staff_list_url = admin_staff_location();
+$staff_add_url = admin_staff_location(array("add"=>"1"))."#staff-editor";
+$editor_id = $editing_staff["staff_id"] ?? easyorder_admin_next_id($connect,"staff");
+
+// Super Admins may export the same filtered staff fields shown on this page.
+$staff_editor_roles = $editing_staff && $editing_staff["staff_role"]==="Super Admin" ? array("Super Admin") : array("Admin");
 $staff_export_params = array("type"=>"staff");
 if($search!=="") $staff_export_params["search"] = $search;
 if($role_filter!=="") $staff_export_params["role"] = $role_filter;
+if($status_filter!=="") $staff_export_params["status"] = $status_filter;
 $staff_export_url = "admin_export.php?".http_build_query($staff_export_params);
+$staff_pdf_params = $staff_export_params;
+$staff_pdf_params["format"] = "pdf";
+$staff_pdf_url = "admin_export.php?".http_build_query($staff_pdf_params);
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -372,9 +227,10 @@ $staff_export_url = "admin_export.php?".http_build_query($staff_export_params);
 	<meta charset="UTF-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
 	<title>Manage Staff - EasyOrder</title>
-	<link rel="stylesheet" href="public.css">
-	<link rel="stylesheet" href="admin.css">
-	<script src="public.js?v=20261028-consolidated1" defer></script>
+	<link rel="stylesheet" href="public.css?v=<?php echo filemtime(__DIR__."/public.css"); ?>">
+	<link rel="stylesheet" href="admin.css?v=<?php echo filemtime(__DIR__."/admin.css"); ?>">
+	<script src="public.js?v=<?php echo filemtime(__DIR__."/public.js"); ?>" defer></script>
+	<script src="admin.js?v=<?php echo filemtime(__DIR__."/admin.js"); ?>" defer></script>
 </head>
 <body class="admin-body">
 <?php easyorder_admin_shell_start("admin_staff.php"); ?>
@@ -382,20 +238,19 @@ $staff_export_url = "admin_export.php?".http_build_query($staff_export_params);
 	<!-- Staff management heading and direct editor shortcut. -->
 	<section class="admin-page-heading">
 		<div>
-			<p class="admin-eyebrow">ADMINISTRATOR MANAGEMENT</p>
-			<h1>Staff</h1>
-			<p>Search administrator accounts and review their assigned roles. Account changes are restricted to Super Admins.</p>
-			<p class="admin-print-context">Filters: Search <?php echo admin_staff_html($search!=="" ? $search : "All"); ?> · Role <?php echo admin_staff_html($role_filter!=="" ? $role_filter : "All roles"); ?></p>
+			<h1>Manage Staff</h1>
+			<p>View staff accounts and manage their access. Staff maintain their own personal details from My Profile.</p>
+			<p class="admin-print-context">Filters: Search <?php echo admin_staff_html($search!=="" ? $search : "All"); ?> Â· Role <?php echo admin_staff_html($role_filter!=="" ? $role_filter : "All roles"); ?> Â· Status <?php echo admin_staff_html($status_filter!=="" ? $status_filter : "All"); ?></p>
 		</div>
-		<!-- Staff CSV remains Manager-only and never contains password values. -->
+		<!-- Staff CSV/PDF exports remain Super Admin-only and exclude passwords. -->
 		<div class="admin-output-actions">
 			<?php if($can_manage_staff): ?><a class="admin-secondary-link" href="<?php echo admin_staff_html($staff_export_url); ?>">Export CSV</a><?php endif; ?>
-			<button type="button" class="admin-secondary-button" onclick="window.print()">Print List</button>
-			<?php if($can_manage_staff): ?><a class="admin-primary-link" href="#staff-editor">Add Staff</a><?php endif; ?>
+			<?php if($can_manage_staff): ?><a class="admin-secondary-link" href="<?php echo admin_staff_html($staff_pdf_url); ?>">Export PDF</a><?php endif; ?>
+			<?php if($can_manage_staff): ?><a class="admin-primary-link" href="<?php echo admin_staff_html($staff_add_url); ?>" data-record-open>Add Staff</a><?php endif; ?>
 		</div>
 	</section>
 
-	<?php if($staff_flash): ?>
+	<?php if($staff_flash && !$editor_error): ?>
 		<div class="admin-alert admin-alert-<?php echo admin_staff_html($staff_flash["type"]); ?>" role="status">
 			<?php echo admin_staff_html($staff_flash["message"]); ?>
 		</div>
@@ -403,7 +258,7 @@ $staff_export_url = "admin_export.php?".http_build_query($staff_export_params);
 
 	<!-- Search and role filters are GET parameters so they are easy to reset. -->
 	<section class="admin-user-filter-panel">
-		<form class="admin-user-filter-form" method="get" action="admin_staff.php">
+		<form class="admin-user-filter-form admin-account-filter-form" method="get" action="admin_staff.php">
 			<label class="admin-user-search">
 				<span>Search staff</span>
 				<input type="search" name="search" value="<?php echo admin_staff_html($search); ?>" placeholder="Staff ID, name, role, email or phone">
@@ -416,6 +271,10 @@ $staff_export_url = "admin_export.php?".http_build_query($staff_export_params);
 						<option value="<?php echo admin_staff_html($role_name); ?>"<?php echo $role_filter===$role_name ? " selected" : ""; ?>><?php echo admin_staff_html(admin_staff_role_label($role_name)); ?></option>
 					<?php endforeach; ?>
 				</select>
+			</label>
+			<label>
+				<span>Status</span>
+				<select name="status"><option value="">All</option><?php foreach(array("Active","Inactive") as $status_name): ?><option value="<?php echo $status_name; ?>"<?php echo $status_filter===$status_name ? " selected" : ""; ?>><?php echo $status_name; ?></option><?php endforeach; ?></select>
 			</label>
 			<div class="admin-user-filter-actions">
 				<button type="submit">Apply Filters</button>
@@ -436,11 +295,11 @@ $staff_export_url = "admin_export.php?".http_build_query($staff_export_params);
 		<div class="admin-user-table-wrap">
 			<table class="admin-user-table admin-staff-table">
 				<thead>
-					<tr><th>Staff</th><th>Role</th><th>Email</th><th>Phone</th><th class="admin-print-hide">Actions</th></tr>
+					<tr><th>Staff</th><th>Role</th><th>Email</th><th>Phone</th><th>Status</th><th class="admin-print-hide">Actions</th></tr>
 				</thead>
 				<tbody>
 				<?php if(!$staff_accounts): ?>
-					<tr><td class="admin-list-empty" colspan="5">No staff accounts match the current filters.</td></tr>
+					<tr><td class="admin-list-empty" colspan="6">No staff accounts match the current filters.</td></tr>
 				<?php else: ?>
 					<?php foreach($staff_accounts as $staff): ?>
 						<tr>
@@ -448,22 +307,21 @@ $staff_export_url = "admin_export.php?".http_build_query($staff_export_params);
 							<td><span class="admin-status-badge status-info"><?php echo admin_staff_html(admin_staff_role_label($staff["staff_role"])); ?></span></td>
 							<td><?php echo admin_staff_html($staff["staff_email"]); ?></td>
 							<td><?php echo admin_staff_html($staff["staff_phone"]); ?></td>
+							<td><span class="admin-status-badge <?php echo (int)$staff["staff_isDelete"]===0 ? "status-success" : "status-danger"; ?>"><?php echo (int)$staff["staff_isDelete"]===0 ? "Active" : "Inactive"; ?></span></td>
 							<td class="admin-print-hide">
 								<div class="admin-user-row-actions">
-									<?php if($can_manage_staff): ?>
-										<a href="admin_staff.php?edit=<?php echo rawurlencode($staff["staff_id"]); ?>#staff-editor">Edit</a>
+									<?php if($staff["staff_id"]===$current_staff_id): ?>
+										<a href="admin_profile.php">My Profile</a>
+									<?php elseif($can_manage_staff && $staff["staff_role"]==="Admin"): ?>
+										<a href="<?php echo admin_staff_html(admin_staff_location(array("edit"=>$staff["staff_id"]))."#staff-editor"); ?>" data-record-open>Account Status</a>
 									<?php endif; ?>
 									<?php if($can_manage_staff && !hash_equals((string)$_SESSION["admin_id"],(string)$staff["staff_id"])): ?>
-										<form method="post" action="admin_staff.php" onsubmit="return confirm('Remove this staff account?');">
+										<form method="post" action="<?php echo admin_staff_html($staff_list_url); ?>" onsubmit="return confirm('Permanently remove this staff account? This cannot be undone.');">
 											<input type="hidden" name="csrf_token" value="<?php echo admin_staff_html($staff_csrf); ?>">
-											<input type="hidden" name="action" value="delete_staff">
+											<input type="hidden" name="action" value="remove_staff">
 											<input type="hidden" name="staff_id" value="<?php echo admin_staff_html($staff["staff_id"]); ?>">
 											<button type="submit">Remove</button>
 										</form>
-									<?php elseif(hash_equals((string)$_SESSION["admin_id"],(string)$staff["staff_id"])): ?>
-										<span class="admin-current-account">Signed in</span>
-									<?php else: ?>
-										<span class="admin-current-account admin-read-only-account">Read only</span>
 									<?php endif; ?>
 								</div>
 							</td>
@@ -476,27 +334,35 @@ $staff_export_url = "admin_export.php?".http_build_query($staff_export_params);
 	</section>
 
 	<?php if($can_manage_staff): ?>
-	<!-- Managers can add or edit a staff account without exposing an existing password. -->
-	<section id="staff-editor" class="admin-user-editor">
-		<header class="admin-section-heading">
-			<div>
-				<p class="admin-eyebrow"><?php echo $editing_staff ? "UPDATE STAFF" : "NEW STAFF"; ?></p>
-				<h2><?php echo $editing_staff ? "Edit ".admin_staff_html($editing_staff["staff_name"]) : "Add an administrator account"; ?></h2>
-			</div>
-			<?php if($editing_staff): ?><a class="admin-secondary-link" href="admin_staff.php#staff-editor">Cancel Edit</a><?php endif; ?>
-		</header>
-
-		<form class="admin-user-editor-form" method="post" action="admin_staff.php">
+	<!-- New accounts collect details; existing accounts expose only status management. -->
+	<dialog id="staff-editor" class="admin-catalog-order-dialog admin-record-dialog admin-account-dialog" data-record-dialog data-start-open="<?php echo $editor_open ? "1" : "0"; ?>" data-editor-mode="<?php echo $editing_staff ? "update" : "add"; ?>" aria-labelledby="staff-editor-title" aria-describedby="staff-editor-description">
+		<form class="admin-user-editor-form" method="post" action="<?php echo admin_staff_html($staff_list_url); ?>" data-record-form>
 			<input type="hidden" name="csrf_token" value="<?php echo admin_staff_html($staff_csrf); ?>">
-			<input type="hidden" name="action" value="save_staff">
+			<input type="hidden" name="action" value="<?php echo $editing_staff ? "set_staff_status" : "save_staff"; ?>">
 			<input type="hidden" name="mode" value="<?php echo $editing_staff ? "update" : "add"; ?>">
-
+			<input type="hidden" name="staff_id" value="<?php echo admin_staff_html($editor_id); ?>">
+			<div class="admin-catalog-order-header">
+				<h2 id="staff-editor-title"><?php echo $editing_staff ? "Staff Account Status" : "Add Staff"; ?></h2>
+				<button type="button" class="admin-catalog-order-close" data-record-close aria-label="Close Staff form"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+				<p id="staff-editor-description"><?php echo $editing_staff ? "Manage account access. Personal details are maintained by the account owner." : "Add a new staff account."; ?></p>
+			</div>
+			<div class="admin-record-dialog-body admin-account-dialog-body">
+				<?php if($editor_error): ?><div class="admin-alert admin-alert-error" role="alert" tabindex="-1" data-record-error><?php echo admin_staff_html($staff_flash["message"]); ?></div><?php endif; ?>
 			<div class="admin-user-fields">
-				<label class="admin-form-field"><span>Staff ID</span><input type="text" name="staff_id" maxlength="5" pattern="[A-Za-z0-9]{1,5}" value="<?php echo admin_staff_html($editing_staff["staff_id"] ?? ""); ?>"<?php echo $editing_staff ? " readonly" : ""; ?> required></label>
-				<label class="admin-form-field"><span>Full name</span><input type="text" name="staff_name" minlength="2" maxlength="100" value="<?php echo admin_staff_html($editing_staff["staff_name"] ?? ""); ?>" required></label>
-				<label class="admin-form-field"><span>Role</span><select name="staff_role" required><option value="">Select role</option><?php foreach($staff_roles as $role_name): ?><option value="<?php echo admin_staff_html($role_name); ?>"<?php echo ($editing_staff["staff_role"] ?? "")===$role_name ? " selected" : ""; ?>><?php echo admin_staff_html(admin_staff_role_label($role_name)); ?></option><?php endforeach; ?></select></label>
-				<label class="admin-form-field"><span>Email address</span><input type="email" name="staff_email" maxlength="100" value="<?php echo admin_staff_html($editing_staff["staff_email"] ?? ""); ?>" required></label>
-				<label class="admin-form-field"><span>Phone number</span><input type="text" name="staff_phone" inputmode="numeric" pattern="[0-9]{9,15}" minlength="9" maxlength="15" value="<?php echo admin_staff_html($editing_staff["staff_phone"] ?? ""); ?>" required></label>
+				<label class="admin-form-field"><span>Staff ID</span><input type="text" value="<?php echo admin_staff_html($editor_id); ?>" disabled></label>
+				<?php if($editing_staff): ?>
+					<?php foreach(array("staff_name"=>"Full name","staff_role"=>"Role","staff_email"=>"Email address","staff_phone"=>"Phone number") as $field=>$label): ?>
+						<label class="admin-form-field"><span><?php echo $label; ?></span><input type="text" value="<?php echo admin_staff_html($editing_staff[$field]); ?>" disabled></label>
+					<?php endforeach; ?>
+				<?php else: ?>
+					<label class="admin-form-field"><span>Full name</span><input type="text" name="staff_name" data-record-autofocus minlength="2" maxlength="100" required></label>
+					<label class="admin-form-field"><span>Role</span><select name="staff_role" required><option value="Admin">Admin</option></select></label>
+					<label class="admin-form-field"><span>Email address</span><input type="email" name="staff_email" maxlength="100" required></label>
+					<div class="admin-form-field admin-staff-phone"><label for="staff_phone">Phone number</label><?php easyorder_render_phone_control("staff_phone","staff_phone","phone_country",easyorder_account_phone_parts("")); ?></div>
+				<?php endif; ?>
+				<?php if($editing_staff): ?>
+					<label class="admin-form-field"><span>Status</span><select name="staff_status" required<?php echo $editing_staff["staff_role"]==="Super Admin" ? " disabled" : ""; ?>><?php foreach(array("Active","Inactive") as $status_name): ?><option value="<?php echo $status_name; ?>"<?php echo ((int)$editing_staff["staff_isDelete"]===0 ? "Active" : "Inactive")===$status_name ? " selected" : ""; ?>><?php echo $status_name; ?></option><?php endforeach; ?></select><?php if($editing_staff["staff_role"]==="Super Admin"): ?><input type="hidden" name="staff_status" value="Active"><small>The Super Admin must remain Active.</small><?php endif; ?></label>
+				<?php endif; ?>
 				<?php if(!$editing_staff): ?>
 					<label class="admin-form-field"><span>Password</span><input type="password" id="staff_password" name="staff_password" minlength="8" maxlength="50" autocomplete="new-password" data-password-strength="staff-password-strength" required><small id="staff-password-strength" class="password-feedback" data-state="empty" aria-live="polite">Use 8 or more characters.</small></label>
 					<label class="admin-form-field"><span>Confirm password</span><input type="password" id="staff_confirm_password" name="confirm_password" minlength="8" maxlength="50" autocomplete="new-password" data-password-confirm="staff_password" data-password-match="staff-password-match" required><small id="staff-password-match" class="password-feedback" data-state="empty" aria-live="polite">Enter the same password again.</small></label>
@@ -505,12 +371,13 @@ $staff_export_url = "admin_export.php?".http_build_query($staff_export_params);
 				<?php endif; ?>
 			</div>
 
-			<div class="admin-user-form-actions">
-				<button type="submit"><?php echo $editing_staff ? "Save Staff Changes" : "Add Staff"; ?></button>
-				<?php if($editing_staff): ?><a href="admin_staff.php#staff-editor">Cancel</a><?php endif; ?>
+			</div>
+			<div class="admin-catalog-order-actions">
+				<button type="button" class="admin-secondary-link" data-record-close>Cancel</button>
+				<button type="submit" class="admin-primary-link"><?php echo $editing_staff ? "Save Account Status" : "Add Staff"; ?></button>
 			</div>
 		</form>
-	</section>
+	</dialog>
 	<?php endif; ?>
 
 <?php easyorder_admin_shell_end(); ?>

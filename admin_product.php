@@ -1,16 +1,12 @@
 <?php
 
-// Block this page if the administrator is not logged in.
-session_start();
-if(!isset($_SESSION["admin_id"]))
-{
-	header("location:admin_login.php");
-	exit();
-}
-
-include("dataconnection.php");
+// Authenticate the current database identity before any page query or action.
+require_once(__DIR__."/admin_auth.php");
+$admin_identity = easyorder_admin_require_login(true);
+easyorder_admin_require_permission("products");
 require_once("admin_shell.php");
 require_once("product_catalog_helpers.php");
+header("Cache-Control: private, no-store");
 
 // Use one session token for every product record change.
 if(empty($_SESSION["admin_catalog_csrf"]))
@@ -26,8 +22,18 @@ function admin_product_html($value)
 }
 
 // Store one result message and redirect to prevent duplicate form submissions.
-function admin_product_redirect($type,$message,$location="admin_product.php")
+function admin_product_redirect($type,$message,$location=null)
 {
+	if($location===null)
+	{
+		$location = catalog_order_return_location("products",$_GET);
+		if($type==="error" && ($_POST["action"] ?? "")==="save_product")
+		{
+			$id = strtoupper(trim((string)($_POST["product_id"] ?? "")));
+			$editor_query = ($_POST["mode"] ?? "")==="update" && preg_match("/^[A-Z0-9]{1,5}$/",$id)===1 ? "edit=".rawurlencode($id) : "add=1";
+			$location .= (strpos($location,"?")===false ? "?" : "&").$editor_query."#product-editor";
+		}
+	}
 	$_SESSION["admin_product_flash"] = array("type"=>$type,"message"=>$message);
 	header("Location: ".$location,true,303);
 	exit();
@@ -43,6 +49,16 @@ if($_SERVER["REQUEST_METHOD"]==="POST")
 	}
 
 	$action = (string)($_POST["action"] ?? "");
+	if($action==="save_catalog_order")
+	{
+		$order_location = catalog_order_return_location("products",$_GET);
+		try { catalog_save_submitted_order($connect,"products",$_POST["catalog_order"] ?? array(),$_POST["order_version"] ?? ""); }
+		catch(Throwable $error)
+		{
+			admin_product_redirect("error",$error instanceof mysqli_sql_exception ? "The Product display order could not be saved. Please try again." : $error->getMessage(),$order_location);
+		}
+		admin_product_redirect("success","Product display order saved successfully.",$order_location);
+	}
 	if($action==="save_product")
 	{
 		$mode = (string)($_POST["mode"] ?? "add");
@@ -51,12 +67,12 @@ if($_SERVER["REQUEST_METHOD"]==="POST")
 		$product_desc = trim((string)($_POST["product_desc"] ?? ""));
 		$product_category = trim((string)($_POST["product_category"] ?? ""));
 		$product_price = filter_var($_POST["product_price"] ?? null,FILTER_VALIDATE_FLOAT);
-		$product_stock = filter_var($_POST["product_stock"] ?? null,FILTER_VALIDATE_INT,array("options"=>array("min_range"=>0,"max_range"=>9999)));
 		$product_status = trim((string)($_POST["product_status"] ?? ""));
+		$product_stock = $product_status==="Out of Stock" ? 0 : filter_var($_POST["product_stock"] ?? null,FILTER_VALIDATE_INT,array("options"=>array("min_range"=>0,"max_range"=>9999)));
 
-		if(!in_array($mode,array("add","update"),true) || preg_match("/^[A-Z0-9]{1,5}$/",$product_id)!==1)
+		if(!in_array($mode,array("add","update"),true) || ($mode==="update" && preg_match("/^[A-Z0-9]{1,5}$/",$product_id)!==1))
 		{
-			admin_product_redirect("error","Please enter a valid product ID using up to 5 letters or numbers.");
+			admin_product_redirect("error","The selected product record is invalid.");
 		}
 		if($product_name==="" || strlen($product_name)>100 || $product_desc==="" || strlen($product_desc)>255)
 		{
@@ -97,6 +113,7 @@ if($_SERVER["REQUEST_METHOD"]==="POST")
 			$image_lock = catalog_lock_image_uploads($connect);
 			mysqli_begin_transaction($connect);
 			$transaction_started = true;
+			if($mode==="add") $product_id = easyorder_admin_next_id($connect,"product");
 			if($mode==="update")
 			{
 				$current_stmt = mysqli_prepare($connect,"SELECT product_image FROM product WHERE product_id=? FOR UPDATE");
@@ -143,6 +160,8 @@ if($_SERVER["REQUEST_METHOD"]==="POST")
 				throw new RuntimeException($mode==="add" ? "The product ID already exists." : "The product could not be updated.");
 			}
 			mysqli_stmt_close($save_stmt);
+			catalog_sync_product_rewards($connect,$product_id,$product_name,$product_desc,$product_image);
+			if($mode==="add") catalog_append_new_item($connect,"products",$product_id);
 			mysqli_commit($connect);
 			$transaction_started = false;
 			$save_committed = true;
@@ -188,7 +207,7 @@ unset($_SESSION["admin_product_flash"]);
 
 // Load active categories for both the filter and product editor.
 $categories = array();
-$category_result = mysqli_query($connect,"SELECT category_id,category_name FROM category ORDER BY category_name");
+$category_result = mysqli_query($connect,"SELECT category_id,category_name FROM category ORDER BY display_order,category_id");
 if($category_result)
 {
 	while($category_row = mysqli_fetch_assoc($category_result))
@@ -219,7 +238,7 @@ $product_stmt = mysqli_prepare($connect,
 	 AND (?='' OR product_category=?)
 	 AND (?='' OR product_status=?)
 	 AND (?='' OR (?='in_stock' AND product_stock>0) OR (?='out_of_stock' AND product_stock<=0))
-	 ORDER BY product_name");
+	 ORDER BY display_order,product_id");
 $products = array();
 if($product_stmt)
 {
@@ -234,6 +253,8 @@ if($product_stmt)
 }
 
 // Load the selected product into the editor without trusting query-string values.
+$order_rows = catalog_order_records($connect,"products");
+
 $editing_product = null;
 $edit_id = strtoupper(trim((string)($_GET["edit"] ?? "")));
 if($edit_id!=="")
@@ -249,6 +270,11 @@ if($edit_id!=="")
 	}
 }
 
+if($edit_id!=="" && !$editing_product) admin_product_redirect("error","The selected product is unavailable.");
+$editor_id = $editing_product["product_id"] ?? easyorder_admin_next_id($connect,"product");
+$editor_open = $editing_product!==null || isset($_GET["add"]);
+$editor_error = $editor_open && ($flash["type"] ?? "")==="error";
+
 // Keep CSV output aligned with the current Product search and filters.
 $product_export_params = array("type"=>"products");
 if($search!=="") $product_export_params["search"] = $search;
@@ -259,6 +285,10 @@ $product_export_url = "admin_export.php?".http_build_query($product_export_param
 $product_pdf_params = $product_export_params;
 $product_pdf_params["format"] = "pdf";
 $product_pdf_url = "admin_export.php?".http_build_query($product_pdf_params);
+$product_list_params = $product_export_params;
+unset($product_list_params["type"]);
+$product_list_url = catalog_order_return_location("products",$product_list_params);
+$product_add_url = "admin_product.php?".http_build_query(array_merge($product_list_params,array("add"=>"1")))."#product-editor";
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -268,7 +298,8 @@ $product_pdf_url = "admin_export.php?".http_build_query($product_pdf_params);
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
 	<title>Manage Products - EasyOrder</title>
 	<link rel="stylesheet" href="public.css">
-	<link rel="stylesheet" href="admin.css">
+	<link rel="stylesheet" href="admin.css?v=<?php echo filemtime(__DIR__."/admin.css"); ?>">
+	<script src="admin.js?v=<?php echo filemtime(__DIR__."/admin.js"); ?>" defer></script>
 </head>
 <body class="admin-body">
 <?php easyorder_admin_shell_start("admin_product.php"); ?>
@@ -276,22 +307,20 @@ $product_pdf_url = "admin_export.php?".http_build_query($product_pdf_params);
 	<!-- Product management heading and current database scope. -->
 	<section class="admin-page-heading">
 		<div>
-			<p class="admin-eyebrow">CATALOG MANAGEMENT</p>
-			<h1>Products</h1>
+			<h1>Manage Products</h1>
 			<p>Search, update and publish menu products with their customer-facing images.</p>
 			<p class="admin-print-context">Filters: Search <?php echo admin_product_html($search!=="" ? $search : "All"); ?> · Category <?php echo admin_product_html($category_filter!=="" ? $category_filter : "All"); ?> · Status <?php echo admin_product_html($status_filter!=="" ? $status_filter : "All"); ?> · Stock <?php echo admin_product_html($stock_filter!=="" ? str_replace("_"," ",$stock_filter) : "All"); ?></p>
 		</div>
-		<!-- Export and print only the current filtered catalogue result. -->
+		<!-- Export the current filtered catalogue as CSV or a standalone PDF. -->
 		<div class="admin-output-actions">
 			<a class="admin-secondary-link" href="<?php echo admin_product_html($product_export_url); ?>">Export CSV</a>
-			<a class="admin-secondary-link" href="<?php echo admin_product_html($product_pdf_url); ?>">Download PDF</a>
-			<button type="button" class="admin-secondary-button" onclick="window.print()">Print List</button>
-			<a class="admin-primary-link" href="#product-editor">Add Product</a>
+			<a class="admin-secondary-link" href="<?php echo admin_product_html($product_pdf_url); ?>">Export PDF</a>
+			<a class="admin-primary-link" href="<?php echo admin_product_html($product_add_url); ?>" data-record-open>Add Product</a>
 		</div>
 	</section>
 
-	<?php if($flash): ?>
-		<div class="admin-alert admin-alert-<?php echo admin_product_html($flash["type"]); ?>" role="status">
+	<?php if($flash && !$editor_error): ?>
+		<div class="admin-alert admin-catalog-order-alert admin-alert-<?php echo admin_product_html($flash["type"]); ?>" role="status">
 			<?php echo admin_product_html($flash["message"]); ?>
 		</div>
 	<?php endif; ?>
@@ -343,7 +372,10 @@ $product_pdf_url = "admin_export.php?".http_build_query($product_pdf_params);
 				<p class="admin-eyebrow">PRODUCT LIST</p>
 				<h2>Menu products</h2>
 			</div>
+			<div class="admin-catalog-result-actions">
 			<span class="admin-catalog-result-meta"><?php echo count($products); ?> result<?php echo count($products)===1 ? "" : "s"; ?></span>
+			<button type="button" class="admin-secondary-button" data-catalog-order-open="products"<?php echo count($order_rows)<2 ? " disabled" : ""; ?>>Reorder Products</button>
+			</div>
 		</header>
 		<div class="admin-catalog-table-wrap">
 			<table class="admin-catalog-table">
@@ -364,7 +396,7 @@ $product_pdf_url = "admin_export.php?".http_build_query($product_pdf_params);
 							<td><span class="admin-status-badge <?php echo $product["product_status"]==="Active" && (int)$product["product_stock"]>0 ? "status-success" : ($product["product_status"]==="Out of Stock" || (int)$product["product_stock"]<=0 ? "status-warning" : "status-danger"); ?>"><?php echo admin_product_html($product["product_status"]); ?></span></td>
 							<td class="admin-print-hide">
 								<div class="admin-catalog-row-actions">
-									<a href="admin_product.php?edit=<?php echo rawurlencode($product["product_id"]); ?>#product-editor">Edit</a>
+									<a href="<?php echo admin_product_html("admin_product.php?".http_build_query(array_merge($product_list_params,array("edit"=>$product["product_id"])))."#product-editor"); ?>" data-record-open>Edit</a>
 									<form method="post" action="admin_product.php" onsubmit="return confirm('Permanently delete this product and its linked rewards? This cannot be undone.');">
 										<input type="hidden" name="csrf_token" value="<?php echo admin_product_html($csrf_token); ?>">
 										<input type="hidden" name="action" value="delete_product">
@@ -381,20 +413,21 @@ $product_pdf_url = "admin_export.php?".http_build_query($product_pdf_params);
 		</div>
 	</section>
 
-	<!-- Add or edit one product and its customer-facing image. -->
-	<section id="product-editor" class="admin-catalog-editor">
-		<header class="admin-section-heading">
-			<div>
-				<p class="admin-eyebrow"><?php echo $editing_product ? "UPDATE PRODUCT" : "NEW PRODUCT"; ?></p>
-				<h2><?php echo $editing_product ? "Edit ".admin_product_html($editing_product["product_name"]) : "Add a menu product"; ?></h2>
-			</div>
-			<?php if($editing_product): ?><a class="admin-secondary-link" href="admin_product.php#product-editor">Cancel Edit</a><?php endif; ?>
-		</header>
+	<?php easyorder_admin_reorder_dialog("products",$order_rows,$csrf_token); ?>
 
-		<form class="admin-catalog-editor-form" name="productfrm" method="post" action="admin_product.php" enctype="multipart/form-data" data-product-form>
+	<!-- Add or edit one product and its customer-facing image. -->
+	<dialog id="product-editor" class="admin-catalog-order-dialog admin-record-dialog admin-product-dialog" data-record-dialog data-start-open="<?php echo $editor_open ? "1" : "0"; ?>" data-editor-mode="<?php echo $editing_product ? "update" : "add"; ?>" aria-labelledby="product-editor-title" aria-describedby="product-editor-description">
+		<form name="productfrm" method="post" action="<?php echo admin_product_html($product_list_url); ?>" enctype="multipart/form-data" data-product-form data-record-form>
 			<input type="hidden" name="csrf_token" value="<?php echo admin_product_html($csrf_token); ?>">
 			<input type="hidden" name="action" value="save_product">
 			<input type="hidden" name="mode" value="<?php echo $editing_product ? "update" : "add"; ?>">
+			<div class="admin-catalog-order-header">
+				<h2 id="product-editor-title"><?php echo $editing_product ? "Edit Product (".admin_product_html($editing_product["product_id"]).")" : "Add Product"; ?></h2>
+				<button type="button" class="admin-catalog-order-close" data-record-close aria-label="Close product form"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+				<p id="product-editor-description"><?php echo $editing_product ? "Update this product's details and image." : "Add a menu product with its own image."; ?></p>
+			</div>
+			<div class="admin-record-dialog-body">
+			<?php if($editor_error): ?><div class="admin-alert admin-alert-error admin-field-wide" role="alert" tabindex="-1" data-record-error><?php echo admin_product_html($flash["message"]); ?></div><?php endif; ?>
 
 			<div class="admin-product-image-editor">
 				<img class="admin-product-preview" data-image-preview src="<?php echo admin_product_html($editing_product ? catalog_product_image($editing_product["product_image"]) : catalog_image_placeholder()); ?>" alt="Product image preview">
@@ -408,11 +441,12 @@ $product_pdf_url = "admin_export.php?".http_build_query($product_pdf_params);
 			<div class="admin-catalog-fields">
 				<label class="admin-form-field">
 					<span>Product ID</span>
-					<input type="text" name="product_id" maxlength="5" pattern="[A-Za-z0-9]{1,5}" value="<?php echo admin_product_html($editing_product["product_id"] ?? ""); ?>"<?php echo $editing_product ? " readonly" : ""; ?> required>
+					<input type="hidden" name="product_id" value="<?php echo admin_product_html($editor_id); ?>">
+					<input type="text" value="<?php echo admin_product_html($editor_id); ?>" disabled>
 				</label>
 				<label class="admin-form-field">
 					<span>Product name</span>
-					<input type="text" name="product_name" maxlength="100" value="<?php echo admin_product_html($editing_product["product_name"] ?? ""); ?>" required>
+					<input type="text" data-record-autofocus name="product_name" maxlength="100" value="<?php echo admin_product_html($editing_product["product_name"] ?? ""); ?>" required>
 				</label>
 				<label class="admin-form-field admin-field-wide">
 					<span>Description</span>
@@ -446,23 +480,36 @@ $product_pdf_url = "admin_export.php?".http_build_query($product_pdf_params);
 				</label>
 			</div>
 
-			<div class="admin-catalog-form-actions">
-				<button type="submit"><?php echo $editing_product ? "Save Product Changes" : "Add Product"; ?></button>
-				<?php if($editing_product): ?><a href="admin_product.php#product-editor">Cancel</a><?php endif; ?>
+			</div>
+			<div class="admin-catalog-order-actions">
+				<button type="button" class="admin-secondary-link" data-record-close>Cancel</button>
+				<button type="submit" class="admin-primary-link"><?php echo $editing_product ? "Save Product Changes" : "Add Product"; ?></button>
 			</div>
 		</form>
-	</section>
+	</dialog>
 
 <?php easyorder_admin_shell_end(); ?>
 
 <script>
 // Preview a selected local image and reject oversized files before submission.
+(function () {
+function bindProductImagePreview() {
 const productImageInput = document.querySelector("[data-image-input]");
 const productImagePreview = document.querySelector("[data-image-preview]");
-if(productImageInput && productImagePreview)
+if(productImageInput && productImagePreview && !productImageInput.dataset.previewBound)
 {
+	productImageInput.dataset.previewBound = "1";
+	const originalSource = productImagePreview.getAttribute("src");
+	let previewUrl = null;
+	function clearPreview()
+	{
+		if(previewUrl) URL.revokeObjectURL(previewUrl);
+		previewUrl = null;
+		productImagePreview.src = originalSource;
+	}
 	productImageInput.addEventListener("change",function()
 	{
+		clearPreview();
 		const selectedFile = this.files && this.files[0] ? this.files[0] : null;
 		if(!selectedFile)
 		{
@@ -475,9 +522,15 @@ if(productImageInput && productImagePreview)
 			this.value = "";
 			return;
 		}
-		productImagePreview.src = URL.createObjectURL(selectedFile);
+		previewUrl = URL.createObjectURL(selectedFile);
+		productImagePreview.src = previewUrl;
 	});
+	if(productImageInput.form) productImageInput.form.addEventListener("reset",clearPreview);
 }
+}
+bindProductImagePreview();
+document.addEventListener("admin:catalog-editor-loaded",bindProductImagePreview);
+})();
 </script>
 </body>
 </html>
