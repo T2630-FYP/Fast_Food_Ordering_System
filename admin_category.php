@@ -1,16 +1,12 @@
 <?php
 
-// Block this page if the administrator is not logged in.
-session_start();
-if(!isset($_SESSION["admin_id"]))
-{
-	header("location:admin_login.php");
-	exit();
-}
-
-include("dataconnection.php");
+// Authenticate the current database identity before any page query or action.
+require_once(__DIR__."/admin_auth.php");
+$admin_identity = easyorder_admin_require_login(true);
+easyorder_admin_require_permission("categories");
 require_once("admin_shell.php");
 require_once("product_catalog_helpers.php");
+header("Cache-Control: private, no-store");
 
 // Share the catalog token with product management actions.
 if(empty($_SESSION["admin_catalog_csrf"]))
@@ -26,8 +22,18 @@ function admin_category_html($value)
 }
 
 // Store one result message and redirect to prevent duplicate submissions.
-function admin_category_redirect($type,$message,$location="admin_category.php")
+function admin_category_redirect($type,$message,$location=null)
 {
+	if($location===null)
+	{
+		$location = catalog_order_return_location("categories",$_GET);
+		if($type==="error" && ($_POST["action"] ?? "")==="save_category")
+		{
+			$id = strtoupper(trim((string)($_POST["category_id"] ?? "")));
+			$editor_query = ($_POST["mode"] ?? "")==="update" && preg_match("/^[A-Z0-9]{1,5}$/",$id)===1 ? "edit=".rawurlencode($id) : "add=1";
+			$location .= (strpos($location,"?")===false ? "?" : "&").$editor_query."#category-editor";
+		}
+	}
 	$_SESSION["admin_category_flash"] = array("type"=>$type,"message"=>$message);
 	header("Location: ".$location,true,303);
 	exit();
@@ -43,6 +49,16 @@ if($_SERVER["REQUEST_METHOD"]==="POST")
 	}
 
 	$action = (string)($_POST["action"] ?? "");
+	if($action==="save_catalog_order")
+	{
+		$order_location = catalog_order_return_location("categories",$_GET);
+		try { catalog_save_submitted_order($connect,"categories",$_POST["catalog_order"] ?? array(),$_POST["order_version"] ?? ""); }
+		catch(Throwable $error)
+		{
+			admin_category_redirect("error",$error instanceof mysqli_sql_exception ? "The Category display order could not be saved. Please try again." : $error->getMessage(),$order_location);
+		}
+		admin_category_redirect("success","Category display order saved successfully.",$order_location);
+	}
 	if($action==="save_category")
 	{
 		$mode = (string)($_POST["mode"] ?? "add");
@@ -50,9 +66,9 @@ if($_SERVER["REQUEST_METHOD"]==="POST")
 		$category_name = trim((string)($_POST["category_name"] ?? ""));
 		$category_status = trim((string)($_POST["category_status"] ?? ""));
 
-		if(!in_array($mode,array("add","update"),true) || preg_match("/^[A-Z0-9]{1,5}$/",$category_id)!==1)
+		if(!in_array($mode,array("add","update"),true) || ($mode==="update" && preg_match("/^[A-Z0-9]{1,5}$/",$category_id)!==1))
 		{
-			admin_category_redirect("error","Please enter a valid category ID using up to 5 letters or numbers.");
+			admin_category_redirect("error","The selected category record is invalid.");
 		}
 		if($category_name==="" || strlen($category_name)>50)
 		{
@@ -74,6 +90,7 @@ if($_SERVER["REQUEST_METHOD"]==="POST")
 			$image_lock = catalog_lock_image_uploads($connect);
 			mysqli_begin_transaction($connect);
 			$transaction_started = true;
+			if($mode==="add") $category_id = easyorder_admin_next_id($connect,"category");
 			if($mode==="update")
 			{
 				$current_stmt = mysqli_prepare($connect,"SELECT category_image FROM category WHERE category_id=? FOR UPDATE");
@@ -128,6 +145,7 @@ if($_SERVER["REQUEST_METHOD"]==="POST")
 				}
 			}
 			mysqli_stmt_close($save_stmt);
+			if($mode==="add") catalog_append_new_item($connect,"categories",$category_id);
 			mysqli_commit($connect);
 			$transaction_started = false;
 			$save_committed = true;
@@ -180,8 +198,8 @@ $category_stmt = mysqli_prepare($connect,
 	 LEFT JOIN product p ON p.product_category=c.category_name
 	 WHERE (?='' OR c.category_id LIKE ? OR c.category_name LIKE ?)
 	 AND (?='' OR c.category_status=?)
-	 GROUP BY c.category_id,c.category_name,c.category_image,c.category_status
-	 ORDER BY c.category_name");
+	 GROUP BY c.category_id,c.category_name,c.category_image,c.category_status,c.display_order
+	 ORDER BY c.display_order,c.category_id");
 $categories = array();
 if($category_stmt)
 {
@@ -196,6 +214,8 @@ if($category_stmt)
 }
 
 // Load the selected category into the editor using a prepared query.
+$order_rows = catalog_order_records($connect,"categories");
+
 $editing_category = null;
 $edit_id = strtoupper(trim((string)($_GET["edit"] ?? "")));
 if($edit_id!=="")
@@ -210,6 +230,22 @@ if($edit_id!=="")
 		mysqli_stmt_close($edit_stmt);
 	}
 }
+
+if($edit_id!=="" && !$editing_category) admin_category_redirect("error","The selected category is unavailable.");
+$editor_id = $editing_category["category_id"] ?? easyorder_admin_next_id($connect,"category");
+$editor_open = $editing_category!==null || isset($_GET["add"]);
+$editor_error = $editor_open && ($flash["type"] ?? "")==="error";
+
+// Both exports retain the current category search and status selection.
+$category_export_params = array("type"=>"categories");
+if($search!=="") $category_export_params["search"] = $search;
+if($status_filter!=="") $category_export_params["status"] = $status_filter;
+$category_export_url = "admin_export.php?".http_build_query($category_export_params);
+$category_pdf_url = "admin_export.php?".http_build_query(array_merge($category_export_params,array("format"=>"pdf")));
+$category_list_params = $category_export_params;
+unset($category_list_params["type"]);
+$category_list_url = catalog_order_return_location("categories",$category_list_params);
+$category_add_url = "admin_category.php?".http_build_query(array_merge($category_list_params,array("add"=>"1")))."#category-editor";
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -219,8 +255,8 @@ if($edit_id!=="")
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
 	<title>Manage Categories - EasyOrder</title>
 	<link rel="stylesheet" href="public.css">
-	<link rel="stylesheet" href="admin.css">
-	<script src="admin.js?v=20261028-category-images1" defer></script>
+	<link rel="stylesheet" href="admin.css?v=<?php echo filemtime(__DIR__."/admin.css"); ?>">
+	<script src="admin.js?v=<?php echo filemtime(__DIR__."/admin.js"); ?>" defer></script>
 </head>
 <body class="admin-body">
 <?php easyorder_admin_shell_start("admin_category.php"); ?>
@@ -228,15 +264,18 @@ if($edit_id!=="")
 	<!-- Category management heading and primary action. -->
 	<section class="admin-page-heading">
 		<div>
-			<p class="admin-eyebrow">CATALOG MANAGEMENT</p>
-			<h1>Categories</h1>
+			<h1>Manage Categories</h1>
 			<p>Organise products into clear menu sections and control their visibility.</p>
 		</div>
-		<a class="admin-primary-link" href="#category-editor">Add Category</a>
+		<div class="admin-output-actions">
+			<a class="admin-secondary-link" href="<?php echo admin_category_html($category_export_url); ?>">Export CSV</a>
+			<a class="admin-secondary-link" href="<?php echo admin_category_html($category_pdf_url); ?>">Export PDF</a>
+			<a class="admin-primary-link" href="<?php echo admin_category_html($category_add_url); ?>" data-record-open>Add Category</a>
+		</div>
 	</section>
 
-	<?php if($flash): ?>
-		<div class="admin-alert admin-alert-<?php echo admin_category_html($flash["type"]); ?>" role="status">
+	<?php if($flash && !$editor_error): ?>
+		<div class="admin-alert admin-catalog-order-alert admin-alert-<?php echo admin_category_html($flash["type"]); ?>" role="status">
 			<?php echo admin_category_html($flash["message"]); ?>
 		</div>
 	<?php endif; ?>
@@ -270,7 +309,10 @@ if($edit_id!=="")
 				<p class="admin-eyebrow">CATEGORY LIST</p>
 				<h2>Menu categories</h2>
 			</div>
+			<div class="admin-catalog-result-actions">
 			<span class="admin-catalog-result-meta"><?php echo count($categories); ?> result<?php echo count($categories)===1 ? "" : "s"; ?></span>
+			<button type="button" class="admin-secondary-button" data-catalog-order-open="categories"<?php echo count($order_rows)<2 ? " disabled" : ""; ?>>Reorder Categories</button>
+			</div>
 		</header>
 		<div class="admin-catalog-table-wrap">
 			<table class="admin-catalog-table admin-category-table">
@@ -289,7 +331,7 @@ if($edit_id!=="")
 							<td><span class="admin-status-badge <?php echo $category["category_status"]==="Active" ? "status-success" : "status-danger"; ?>"><?php echo admin_category_html($category["category_status"]); ?></span></td>
 							<td>
 								<div class="admin-catalog-row-actions">
-									<a href="admin_category.php?edit=<?php echo rawurlencode($category["category_id"]); ?>#category-editor">Edit</a>
+									<a href="<?php echo admin_category_html("admin_category.php?".http_build_query(array_merge($category_list_params,array("edit"=>$category["category_id"])))."#category-editor"); ?>" data-record-open>Edit</a>
 									<form method="post" action="admin_category.php" onsubmit="return confirm('Permanently delete this category and ALL products inside it, including linked rewards? This cannot be undone.');">
 										<input type="hidden" name="csrf_token" value="<?php echo admin_category_html($csrf_token); ?>">
 										<input type="hidden" name="action" value="delete_category">
@@ -306,20 +348,21 @@ if($edit_id!=="")
 		</div>
 	</section>
 
-	<!-- Add or edit one category in the live database. -->
-	<section id="category-editor" class="admin-catalog-editor">
-		<header class="admin-section-heading">
-			<div>
-				<p class="admin-eyebrow"><?php echo $editing_category ? "UPDATE CATEGORY" : "NEW CATEGORY"; ?></p>
-				<h2><?php echo $editing_category ? "Edit ".admin_category_html($editing_category["category_name"]) : "Add a menu category"; ?></h2>
-			</div>
-			<?php if($editing_category): ?><a class="admin-secondary-link" href="admin_category.php#category-editor">Cancel Edit</a><?php endif; ?>
-		</header>
+	<?php easyorder_admin_reorder_dialog("categories",$order_rows,$csrf_token); ?>
 
-		<form class="admin-catalog-editor-form admin-category-editor-form" name="categoryfrm" method="post" action="admin_category.php" enctype="multipart/form-data">
+	<!-- Add or edit one category in the live database. -->
+	<dialog id="category-editor" class="admin-catalog-order-dialog admin-record-dialog admin-category-dialog" data-record-dialog data-start-open="<?php echo $editor_open ? "1" : "0"; ?>" data-editor-mode="<?php echo $editing_category ? "update" : "add"; ?>" aria-labelledby="category-editor-title" aria-describedby="category-editor-description">
+		<form name="categoryfrm" method="post" action="<?php echo admin_category_html($category_list_url); ?>" enctype="multipart/form-data" data-record-form>
 			<input type="hidden" name="csrf_token" value="<?php echo admin_category_html($csrf_token); ?>">
 			<input type="hidden" name="action" value="save_category">
 			<input type="hidden" name="mode" value="<?php echo $editing_category ? "update" : "add"; ?>">
+			<div class="admin-catalog-order-header">
+				<h2 id="category-editor-title"><?php echo $editing_category ? "Edit Category (".admin_category_html($editing_category["category_id"]).")" : "Add Category"; ?></h2>
+				<button type="button" class="admin-catalog-order-close" data-record-close aria-label="Close category form"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+				<p id="category-editor-description"><?php echo $editing_category ? "Update this category's details and image." : "Add a menu category with its own image."; ?></p>
+			</div>
+			<div class="admin-record-dialog-body">
+			<?php if($editor_error): ?><div class="admin-alert admin-alert-error admin-field-wide" role="alert" tabindex="-1" data-record-error><?php echo admin_category_html($flash["message"]); ?></div><?php endif; ?>
 
 			<div class="admin-category-image-editor" data-category-image-editor>
 				<img class="admin-category-preview" data-category-image-preview src="<?php echo admin_category_html(catalog_category_image($editing_category["category_image"] ?? "")); ?>" alt="Category image preview">
@@ -333,11 +376,12 @@ if($edit_id!=="")
 			<div class="admin-catalog-fields">
 				<label class="admin-form-field">
 					<span>Category ID</span>
-					<input type="text" name="category_id" maxlength="5" pattern="[A-Za-z0-9]{1,5}" value="<?php echo admin_category_html($editing_category["category_id"] ?? ""); ?>"<?php echo $editing_category ? " readonly" : ""; ?> required>
+					<input type="hidden" name="category_id" value="<?php echo admin_category_html($editor_id); ?>">
+					<input type="text" value="<?php echo admin_category_html($editor_id); ?>" disabled>
 				</label>
 				<label class="admin-form-field">
 					<span>Category name</span>
-					<input type="text" name="category_name" maxlength="50" value="<?php echo admin_category_html($editing_category["category_name"] ?? ""); ?>" required>
+					<input type="text" data-record-autofocus name="category_name" maxlength="50" value="<?php echo admin_category_html($editing_category["category_name"] ?? ""); ?>" required>
 				</label>
 				<label class="admin-form-field">
 					<span>Status</span>
@@ -349,12 +393,13 @@ if($edit_id!=="")
 				</label>
 			</div>
 
-			<div class="admin-catalog-form-actions">
-				<button type="submit"><?php echo $editing_category ? "Save Category Changes" : "Add Category"; ?></button>
-				<?php if($editing_category): ?><a href="admin_category.php#category-editor">Cancel</a><?php endif; ?>
+			</div>
+			<div class="admin-catalog-order-actions">
+				<button type="button" class="admin-secondary-link" data-record-close>Cancel</button>
+				<button type="submit" class="admin-primary-link"><?php echo $editing_category ? "Save Category Changes" : "Add Category"; ?></button>
 			</div>
 		</form>
-	</section>
+	</dialog>
 
 <?php easyorder_admin_shell_end(); ?>
 </body>
