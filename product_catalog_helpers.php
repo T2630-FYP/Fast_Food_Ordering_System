@@ -5,6 +5,118 @@ function catalog_h($value)
 	return htmlspecialchars((string)$value,ENT_QUOTES,"UTF-8");
 }
 
+// Catalogue order belongs to the database, so importing seed data restores its defaults.
+function catalog_order_settings($resource)
+{
+	$settings = array(
+		"rewards"=>array("table"=>"reward","id"=>"reward_id","name"=>"reward_product","image"=>"reward_image","status"=>"reward_status","where"=>"reward_isDelete=0","label"=>"Reward","plural"=>"Rewards","page"=>"admin_reward.php","filters"=>array()),
+		"products"=>array("table"=>"product","id"=>"product_id","name"=>"product_name","image"=>"product_image","status"=>"product_status","where"=>"1=1","label"=>"Product","plural"=>"Products","page"=>"admin_product.php","filters"=>array("search","category","status","stock")),
+		"categories"=>array("table"=>"category","id"=>"category_id","name"=>"category_name","image"=>"category_image","status"=>"category_status","where"=>"1=1","label"=>"Category","plural"=>"Categories","page"=>"admin_category.php","filters"=>array("search","status"))
+	);
+	if(!isset($settings[$resource])) throw new InvalidArgumentException("Unsupported catalogue order.");
+	return $settings[$resource];
+}
+
+function catalog_display_order_version($resource,$rows)
+{
+	$settings = catalog_order_settings($resource);
+	return hash("sha256",json_encode(array_column($rows,$settings["id"])));
+}
+
+function catalog_order_records($connect,$resource,$lock=false)
+{
+	$s = catalog_order_settings($resource);
+	$result = mysqli_query($connect,"SELECT ".$s["id"].",".$s["name"].",".$s["status"].",".$s["image"]." FROM ".$s["table"]." WHERE ".$s["where"]." ORDER BY display_order,".$s["id"].($lock ? " FOR UPDATE" : ""));
+	if(!$result) throw new RuntimeException("The catalogue could not be loaded.");
+	$rows = mysqli_fetch_all($result,MYSQLI_ASSOC);
+	mysqli_free_result($result);
+	return $rows;
+}
+
+function catalog_save_submitted_order($connect,$resource,$ids,$version)
+{
+	$s = catalog_order_settings($resource);
+	if(!is_array($ids) || count($ids)>10000 || !is_string($version)) throw new RuntimeException("The submitted display order is invalid.");
+	foreach($ids as $id)
+		if(!is_string($id) || preg_match("/^[A-Z0-9]{1,5}$/D",$id)!==1) throw new RuntimeException("The submitted display order is invalid.");
+	$lock = null;$started = false;$stmt = null;
+	try
+	{
+		$lock = catalog_lock_image_uploads($connect);
+		if(!mysqli_begin_transaction($connect)) throw new RuntimeException("The display order could not be saved.");
+		$started = true;
+		$rows = catalog_order_records($connect,$resource,true);
+		$expected = array_column($rows,$s["id"]);
+		if(count($ids)!==count($expected) || count(array_unique($ids))!==count($ids) || array_diff($ids,$expected))
+			throw new RuntimeException("The ".strtolower($s["label"])." list changed. Reopen Reorder ".$s["plural"]." and try again.");
+		if(!hash_equals(catalog_display_order_version($resource,$rows),$version))
+			throw new RuntimeException("The display order changed. Reopen Reorder ".$s["plural"]." and try again.");
+		$stmt = mysqli_prepare($connect,"UPDATE ".$s["table"]." SET display_order=? WHERE ".$s["id"]."=?");
+		if(!$stmt) throw new RuntimeException("The display order could not be prepared.");
+		foreach($ids as $index=>$id)
+		{
+			$position = $index+1;
+			mysqli_stmt_bind_param($stmt,"is",$position,$id);
+			if(!mysqli_stmt_execute($stmt)) throw new RuntimeException("The display order could not be saved.");
+		}
+		if(!mysqli_commit($connect)) throw new RuntimeException("The display order could not be saved.");
+		$started = false;
+	}
+	finally
+	{
+		if($stmt) mysqli_stmt_close($stmt);
+		if($started) mysqli_rollback($connect);
+		catalog_release_image_uploads($connect,$lock);
+	}
+}
+
+// Called inside the existing catalogue save transaction and advisory lock.
+// A new item (including a reused ID) always follows the current global order.
+function catalog_append_new_item($connect,$resource,$id)
+{
+	$s = catalog_order_settings($resource);
+	$stmt = mysqli_prepare($connect,"SELECT COALESCE(MAX(display_order),0)+1 AS next_position FROM ".$s["table"]." WHERE ".$s["id"]."<>?");
+	if(!$stmt) throw new RuntimeException("The new display position could not be prepared.");
+	try
+	{
+		mysqli_stmt_bind_param($stmt,"s",$id);
+		if(!mysqli_stmt_execute($stmt)) throw new RuntimeException("The new display position could not be allocated.");
+		$row = mysqli_fetch_assoc(mysqli_stmt_get_result($stmt));
+		$position = (int)$row["next_position"];
+	}
+	finally { mysqli_stmt_close($stmt); }
+	$stmt = mysqli_prepare($connect,"UPDATE ".$s["table"]." SET display_order=? WHERE ".$s["id"]."=?");
+	if(!$stmt) throw new RuntimeException("The new display position could not be prepared.");
+	try
+	{
+		mysqli_stmt_bind_param($stmt,"is",$position,$id);
+		if(!mysqli_stmt_execute($stmt)) throw new RuntimeException("The new display position could not be saved.");
+	}
+	finally { mysqli_stmt_close($stmt); }
+}
+
+function catalog_order_return_location($resource,$query)
+{
+	$s = catalog_order_settings($resource);$safe = array();
+	foreach($s["filters"] as $key)
+		if(isset($query[$key]) && is_string($query[$key]) && strlen($query[$key])<=200) $safe[$key] = $query[$key];
+	return $s["page"].($safe ? "?".http_build_query($safe) : "");
+}
+
+
+// Product saves update the stored reward details in the same database transaction.
+function catalog_sync_product_rewards($connect,$id,$name,$description,$image)
+{
+	$stmt = mysqli_prepare($connect,"UPDATE reward SET reward_product=?,reward_desc=?,reward_image=? WHERE product_id=?");
+	if(!$stmt) throw new RuntimeException("The linked rewards could not be prepared.");
+	try
+	{
+		mysqli_stmt_bind_param($stmt,"ssss",$name,$description,$image,$id);
+		if(!mysqli_stmt_execute($stmt)) throw new RuntimeException("The linked rewards could not be updated.");
+	}
+	finally { mysqli_stmt_close($stmt); }
+}
+
 function catalog_image_placeholder()
 {
 	return "data:image/svg+xml,".rawurlencode('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 120"><rect width="160" height="120" rx="10" fill="#F5F0EB"/><g fill="none" stroke="#A89B90" stroke-width="3"><rect x="45" y="31" width="70" height="58" rx="6"/><circle cx="65" cy="49" r="6"/><path d="m48 83 23-23 14 14 11-11 16 20"/></g></svg>');
@@ -211,11 +323,11 @@ function catalog_delete_product_rows($connect,$product_id)
 	}
 	$stmt = mysqli_prepare($connect,"DELETE FROM redemption WHERE redeem_product=? AND redeem_status='Cart'");
 	mysqli_stmt_bind_param($stmt,"s",$product_id);mysqli_stmt_execute($stmt);mysqli_stmt_close($stmt);
-	$stmt = mysqli_prepare($connect,"SELECT reward_image FROM reward WHERE reward_product=? FOR UPDATE");
+	$stmt = mysqli_prepare($connect,"SELECT reward_image FROM reward WHERE product_id=? FOR UPDATE");
 	mysqli_stmt_bind_param($stmt,"s",$product_id);mysqli_stmt_execute($stmt);
 	$result = mysqli_stmt_get_result($stmt);while($row = mysqli_fetch_assoc($result)) $images[] = $row["reward_image"];
 	mysqli_stmt_close($stmt);
-	foreach(array("DELETE FROM reward WHERE reward_product=?","DELETE FROM cart WHERE cart_product=?") as $sql)
+	foreach(array("DELETE FROM reward WHERE product_id=?","DELETE FROM cart WHERE cart_product=?") as $sql)
 	{
 		$stmt = mysqli_prepare($connect,$sql);mysqli_stmt_bind_param($stmt,"s",$product_id);mysqli_stmt_execute($stmt);mysqli_stmt_close($stmt);
 	}
@@ -334,7 +446,7 @@ function catalog_public_categories($connect)
 	);
 	$result = mysqli_query($connect,"SELECT category_id,category_name,category_image FROM category
 		WHERE category_status='Active'
-		ORDER BY category_id");
+		ORDER BY display_order,category_id");
 	$categories = array();
 	while($category = mysqli_fetch_assoc($result))
 	{
