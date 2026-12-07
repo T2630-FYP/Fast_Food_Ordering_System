@@ -1,15 +1,11 @@
 <?php
 
-// Only authenticated administrators can view customer order records.
-session_start();
-if(!isset($_SESSION["admin_id"]))
-{
-	header("location:admin_login.php");
-	exit();
-}
-
-include("dataconnection.php");
+// Authenticate the current database identity before any page query or action.
+require_once(__DIR__."/admin_auth.php");
+$admin_identity = easyorder_admin_require_login(true);
+easyorder_admin_require_permission("orders");
 require_once("admin_shell.php");
+require_once(__DIR__."/order_workflow.php");
 require_once("order_pricing_helpers.php");
 
 if(empty($_SESSION["admin_order_csrf"]))
@@ -39,15 +35,15 @@ function admin_order_details_datetime($value)
 function admin_order_details_status_class($status)
 {
 	$normalised = strtolower(trim((string)$status));
-	if(in_array($normalised,array("paid","delivered","completed","picked up"),true))
+	if(in_array($normalised,array("paid","completed"),true))
 	{
 		return "status-success";
 	}
-	if(in_array($normalised,array("cancelled","failed","declined"),true))
+	if(in_array($normalised,array("cancelled"),true))
 	{
 		return "status-danger";
 	}
-	if(in_array($normalised,array("preparing","ready for pickup","out for delivery","processing"),true))
+	if(in_array($normalised,array("preparing","ready for pickup","out for delivery"),true))
 	{
 		return "status-info";
 	}
@@ -69,7 +65,7 @@ if($order_id<=0)
 else
 {
 	// Join the customer and optional payment row into one administrator record.
-	$order_sql = "SELECT o.order_id,o.order_date,o.order_total,o.order_payment,o.order_payment_status,o.order_delivery,o.order_address,o.order_status,"
+	$order_sql = "SELECT o.order_id,o.order_date,o.order_total,o.payment_method,o.payment_status,o.order_delivery,o.order_address,o.order_status,"
 		."m.customer_id,m.customer_name,m.customer_email,m.customer_phone,m.customer_address,m.customer_city,m.customer_state,m.customer_postcode,"
 		."p.payment_reference,p.payment_method AS saved_payment_method,p.payment_amount,p.payment_status AS saved_payment_status,p.payment_paid_at,p.payment_created_at "
 		."FROM orders o INNER JOIN customer m ON m.customer_id=o.order_customer "
@@ -142,9 +138,10 @@ foreach($items as $item)
 }
 $sst_amount = easyorder_sst_amount($item_subtotal);
 $delivery_fee = $order ? easyorder_delivery_amount($order["order_delivery"]) : 0.00;
-$payment_status = $order ? (string)($order["saved_payment_status"] ?: $order["order_payment_status"]) : "";
-$payment_method = $order ? (string)($order["saved_payment_method"] ?: $order["order_payment"]) : "";
-$can_confirm_payment = $order && in_array(strtolower($payment_status),array("pending","unpaid"),true);
+$payment_status = $order ? (string)($order["saved_payment_status"] ?: $order["payment_status"]) : "";
+$payment_method = $order ? (string)($order["saved_payment_method"] ?: $order["payment_method"]) : "";
+$can_confirm_payment = easyorder_can_confirm_cash($order);
+$next_order_statuses = easyorder_order_next_statuses($order);
 
 // Produce a read-only administrator PDF from the same secured order record.
 if(strtolower((string)($_GET["download"] ?? ""))==="pdf")
@@ -220,10 +217,9 @@ unset($_SESSION["admin_order_flash"]);
 		<h1>Order Details<?php if($order) { ?> <span>#<?php echo (int)$order["order_id"]; ?></span><?php } ?></h1>
 		<p>Review customer, fulfilment, items and payment information in one record.</p>
 	</div>
-	<!-- Print keeps the order record while hiding administrator-only actions. -->
+<!-- Export the secured order record without browser printing. -->
 	<div class="admin-output-actions">
-		<?php if($order): ?><a class="admin-secondary-button" href="admin_order_details.php?order_id=<?php echo (int)$order["order_id"]; ?>&amp;download=pdf">Download PDF</a><?php endif; ?>
-		<?php if($order): ?><button type="button" class="admin-secondary-button" onclick="window.print()">Print Order</button><?php endif; ?>
+		<?php if($order): ?><a class="admin-secondary-button" href="admin_order_details.php?order_id=<?php echo (int)$order["order_id"]; ?>&amp;download=pdf">Export PDF</a><?php endif; ?>
 		<a class="admin-secondary-button" href="admin_order.php">Back to Orders</a>
 	</div>
 </section>
@@ -318,7 +314,7 @@ unset($_SESSION["admin_order_flash"]);
 			<button type="submit" class="admin-primary-button">Confirm Payment</button>
 		</form>
 		<?php } else { ?>
-		<div class="admin-action-complete"><span>&#10003;</span><div><strong>Payment recorded</strong><p>No payment confirmation is required.</p></div></div>
+		<div class="admin-action-complete"><span class="admin-status-badge <?php echo $payment_status==="Cancelled" ? "status-danger" : "status-success"; ?>"><?php echo $payment_status==="Cancelled" ? "&#215;" : "&#10003;"; ?></span><div><strong><?php echo $payment_status==="Paid" ? "Payment recorded" : ($payment_status==="Cancelled" ? "Payment cancelled" : "Payment awaiting confirmation"); ?></strong><p><?php echo $payment_status==="Paid" ? "No payment confirmation is required." : "Only a pending Cash payment can be confirmed here."; ?></p></div></div>
 		<?php } ?>
 
 		<form method="post" action="admin_order.php" class="admin-order-action-form">
@@ -326,18 +322,13 @@ unset($_SESSION["admin_order_flash"]);
 			<input type="hidden" name="action" value="update_status">
 			<input type="hidden" name="order_id" value="<?php echo (int)$order["order_id"]; ?>">
 			<label for="detail-order-status">Order Status</label>
-			<select id="detail-order-status" name="order_status" required>
-				<?php foreach(array("Preparing","Ready for Pickup","Picked Up","Out for Delivery","Delivered","Completed") as $status) { ?><option value="<?php echo admin_order_details_html($status); ?>"<?php echo $order["order_status"]===$status ? " selected" : ""; ?>><?php echo admin_order_details_html($status); ?></option><?php } ?>
+			<select id="detail-order-status" name="order_status" required<?php echo $next_order_statuses ? "" : " disabled"; ?>>
+                <?php if(!$next_order_statuses) { ?><option value="">No further status change</option><?php } ?>
+				<?php foreach($next_order_statuses as $status) { ?><option value="<?php echo admin_order_details_html($status); ?>"<?php echo $order["order_status"]===$status ? " selected" : ""; ?>><?php echo admin_order_details_html($status); ?></option><?php } ?>
 			</select>
-			<button type="submit" class="admin-secondary-button">Update Order Status</button>
+			<button type="submit" class="admin-secondary-button"<?php echo $next_order_statuses ? "" : " disabled"; ?>>Update Order Status</button>
 		</form>
 
-		<form method="post" action="admin_order.php" class="admin-order-delete-form" onsubmit="return confirm('Remove Order #<?php echo (int)$order["order_id"]; ?> from the administrator list?')">
-			<input type="hidden" name="csrf_token" value="<?php echo admin_order_details_html($csrf_token); ?>">
-			<input type="hidden" name="action" value="delete_order">
-			<input type="hidden" name="order_id" value="<?php echo (int)$order["order_id"]; ?>">
-			<button type="submit">Remove Order</button>
-		</form>
 	</aside>
 </div>
 
