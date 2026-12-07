@@ -11,6 +11,7 @@ include("dataconnection.php");
 require_once(__DIR__."/customer_navigation.php");
 require_once("order_pricing_helpers.php");
 require_once("wallet_helpers.php");
+require_once(__DIR__."/order_workflow.php");
 
 $mid = (int)$_SESSION["customer_id"];
 $states = array("Johor","Kedah","Kelantan","Melaka","Negeri Sembilan","Pahang","Perak","Perlis","Pulau Pinang","Sabah","Sarawak","Selangor","Terengganu","Kuala Lumpur","Labuan","Putrajaya");
@@ -81,6 +82,7 @@ if(isset($_POST["placeorderbtn"]))
 	}
 
 	$transaction_started = false;
+	$draft_key = null;
 
 	try
 	{
@@ -89,11 +91,11 @@ if(isset($_POST["placeorderbtn"]))
 			throw new Exception("Please select pickup or delivery.");
 		}
 
-		if(!in_array($payment,array("Credit Card","Cash","EasyOrder Wallet"),true))
+		if(!in_array($payment,array("Credit Card","Cash","Wallet"),true))
 		{
 			throw new Exception("Please select a valid payment method.");
 		}
-		if($payment==="EasyOrder Wallet" && !easyorder_wallet_pin_valid($wallet_pin))
+		if($payment==="Wallet" && !easyorder_wallet_pin_valid($wallet_pin))
 		{
 			throw new Exception("Enter your 6-digit Wallet PIN to pay with EasyOrder Wallet.");
 		}
@@ -114,18 +116,17 @@ if(isset($_POST["placeorderbtn"]))
 			}
 		}
 
-		// Payment status is independent from order status. Card payments remain
-		// Pending until the simulated payment step confirms success.
-		$payment_status = $payment==="Cash" ? "Unpaid" : ($payment==="EasyOrder Wallet" ? "Paid" : "Pending");
+		// Cash awaits manual collection. Wallet becomes Paid only after its debit.
+		$payment_status = $payment==="Cash" ? "Pending" : "Paid";
 		$order_datetime = date("Y-m-d H:i:s");
 
-		mysqli_begin_transaction($connect);
+		if(!mysqli_begin_transaction($connect)) throw new Exception("The checkout transaction could not be started.");
 		$transaction_started = true;
 
 		// Serialise checkout/cart operations for this customer and recheck the account.
 		$stmt = mysqli_prepare($connect,"SELECT customer_isDelete FROM customer WHERE customer_id=? FOR UPDATE");
 		mysqli_stmt_bind_param($stmt,"i",$mid);
-		mysqli_stmt_execute($stmt);
+		if(!mysqli_stmt_execute($stmt)) throw new Exception("The checkout operation could not be completed. Please try again.");
 		$customer_result = mysqli_stmt_get_result($stmt);
 		$customer_row = mysqli_fetch_assoc($customer_result);
 		mysqli_stmt_close($stmt);
@@ -137,7 +138,7 @@ if(isset($_POST["placeorderbtn"]))
 		// Read and lock the latest cart, not the older page snapshot.
 		$stmt = mysqli_prepare($connect,"SELECT cart_product,cart_qty FROM cart WHERE cart_customer=? ORDER BY cart_product FOR UPDATE");
 		mysqli_stmt_bind_param($stmt,"i",$mid);
-		mysqli_stmt_execute($stmt);
+		if(!mysqli_stmt_execute($stmt)) throw new Exception("The checkout operation could not be completed. Please try again.");
 		$cart_result = mysqli_stmt_get_result($stmt);
 		$order_cart = array();
 		while($cart_row = mysqli_fetch_assoc($cart_result))
@@ -152,7 +153,7 @@ if(isset($_POST["placeorderbtn"]))
 		{
 			$stmt = mysqli_prepare($connect,"SELECT redeem_id,redeem_reward,redeem_product FROM redemption WHERE redeem_customer=? AND redeem_status='Cart' ORDER BY redeem_id FOR UPDATE");
 			mysqli_stmt_bind_param($stmt,"i",$mid);
-			mysqli_stmt_execute($stmt);
+			if(!mysqli_stmt_execute($stmt)) throw new Exception("The checkout operation could not be completed. Please try again.");
 			$reward_result = mysqli_stmt_get_result($stmt);
 			while($reward_row = mysqli_fetch_assoc($reward_result))
 			{
@@ -179,7 +180,7 @@ if(isset($_POST["placeorderbtn"]))
 
 			$stmt = mysqli_prepare($connect,"SELECT product_name,product_category,product_price,product_stock,product_status FROM product WHERE product_id=? FOR UPDATE");
 			mysqli_stmt_bind_param($stmt,"s",$pid);
-			mysqli_stmt_execute($stmt);
+			if(!mysqli_stmt_execute($stmt)) throw new Exception("The checkout operation could not be completed. Please try again.");
 			$product_result = mysqli_stmt_get_result($stmt);
 			$product_row = mysqli_fetch_assoc($product_result);
 			mysqli_stmt_close($stmt);
@@ -207,7 +208,7 @@ if(isset($_POST["placeorderbtn"]))
 		$total = $order_pricing["total"];
 		$earned_points = easyorder_food_reward_points($order_pricing["subtotal"]);
 		$locked_wallet = null;
-		if($payment==="EasyOrder Wallet")
+		if($payment==="Wallet")
 		{
 			// Lock the customer's own wallet before checking PIN and balance so
 			// concurrent checkouts cannot spend the same funds.
@@ -226,30 +227,32 @@ if(isset($_POST["placeorderbtn"]))
 			}
 		}
 
-		$stmt = mysqli_prepare($connect,"INSERT INTO orders(order_customer,order_date,order_total,order_payment,order_payment_status,order_delivery,order_address,order_points_earned,order_status) VALUES(?,?,?,?,?,?,?,?,'Preparing')");
+		if($payment==="Credit Card")
+        {
+            // Keep card checkout internal until payment succeeds or is cancelled.
+            // No order, payment, stock deduction or earned points exists yet.
+            foreach($reward_cart as &$reward_row)
+            {
+                $info=easyorder_order_query($connect,"SELECT product_category FROM product WHERE product_id=? FOR UPDATE","s",array($reward_row["redeem_product"]));
+                if(!$info["rows"]) throw new Exception("A reward item is no longer available. Please return to your cart.");
+                $reward_row["product_category"]=$info["rows"][0]["product_category"];
+            }
+            unset($reward_row);
+            $draft_key=easyorder_card_draft_save($connect,$mid,array("products"=>$order_products,"rewards"=>$reward_cart,"delivery"=>$delivery,"address"=>$address));
+            mysqli_commit($connect);
+            $transaction_started=false;
+            unset($_SESSION["checkout_form"]);
+            header("location:payment.php?draft=".$draft_key);
+            exit();
+        }
+
+		$stmt = mysqli_prepare($connect,"INSERT INTO orders(order_customer,order_date,order_total,payment_method,payment_status,order_delivery,order_address,order_points_earned,order_status) VALUES(?,?,?,?,?,?,?,?,'Preparing')");
 		mysqli_stmt_bind_param($stmt,"isdssssi",$mid,$order_datetime,$total,$payment,$payment_status,$delivery,$address,$earned_points);
-		mysqli_stmt_execute($stmt);
+		if(!mysqli_stmt_execute($stmt)) throw new Exception("The checkout operation could not be completed. Please try again.");
 		$orderid = mysqli_insert_id($connect);
 		mysqli_stmt_close($stmt);
 
-		// Create one safe payment record for the card flow. Card details are
-		// collected on the next page and are never stored in the database.
-		if($payment==="Credit Card")
-		{
-			$stmt = mysqli_prepare($connect,"INSERT INTO payments(payment_order,payment_method,payment_amount,payment_status) VALUES(?,?,?,'Pending')");
-			if(!$stmt)
-			{
-				throw new Exception("The payment record could not be prepared.");
-			}
-			mysqli_stmt_bind_param($stmt,"isd",$orderid,$payment,$total);
-			if(!mysqli_stmt_execute($stmt))
-			{
-				mysqli_stmt_close($stmt);
-				throw new Exception("The payment record could not be created.");
-			}
-			mysqli_stmt_close($stmt);
-		}
-		else if($payment==="EasyOrder Wallet")
+		if($payment==="Wallet")
 		{
 			// The order, payment metadata, wallet debit and wallet history all
 			// share this transaction. A failure in any write rolls everything back.
@@ -287,7 +290,7 @@ if(isset($_POST["placeorderbtn"]))
 
 		$stmt = mysqli_prepare($connect,"UPDATE customer SET customer_points=customer_points+? WHERE customer_id=?");
 		mysqli_stmt_bind_param($stmt,"ii",$earned_points,$mid);
-		mysqli_stmt_execute($stmt);
+		if(!mysqli_stmt_execute($stmt)) throw new Exception("The checkout operation could not be completed. Please try again.");
 		mysqli_stmt_close($stmt);
 
 		foreach($order_products as $pid => $product_row)
@@ -300,12 +303,12 @@ if(isset($_POST["placeorderbtn"]))
 
 			$stmt = mysqli_prepare($connect,"INSERT INTO order_items(item_order,item_product,item_name,item_category,item_price,item_qty,item_subtotal) VALUES(?,?,?,?,?,?,?)");
 			mysqli_stmt_bind_param($stmt,"isssdid",$orderid,$pid,$pname,$pcategory,$pprice,$qty,$sub);
-			mysqli_stmt_execute($stmt);
+			if(!mysqli_stmt_execute($stmt)) throw new Exception("The checkout operation could not be completed. Please try again.");
 			mysqli_stmt_close($stmt);
 
 			$stmt = mysqli_prepare($connect,"UPDATE product SET product_stock=product_stock-? WHERE product_id=? AND product_stock>=?");
 			mysqli_stmt_bind_param($stmt,"isi",$qty,$pid,$qty);
-			mysqli_stmt_execute($stmt);
+			if(!mysqli_stmt_execute($stmt)) throw new Exception("The checkout operation could not be completed. Please try again.");
 			if(mysqli_stmt_affected_rows($stmt)!==1)
 			{
 				mysqli_stmt_close($stmt);
@@ -321,7 +324,7 @@ if(isset($_POST["placeorderbtn"]))
 			$rpid = $reward_row["redeem_product"];
 			$rname = $reward_row["redeem_reward"];
 			$stmt = mysqli_prepare($connect,"SELECT product_category FROM product WHERE product_id=? FOR UPDATE");
-			mysqli_stmt_bind_param($stmt,"s",$rpid);mysqli_stmt_execute($stmt);
+			mysqli_stmt_bind_param($stmt,"s",$rpid);if(!mysqli_stmt_execute($stmt)) throw new Exception("The checkout operation could not be completed. Please try again.");
 			$reward_product = mysqli_fetch_assoc(mysqli_stmt_get_result($stmt));mysqli_stmt_close($stmt);
 			if(!$reward_product) throw new Exception("A reward item is no longer available. Please review your cart.");
 			$rcategory = $reward_product["product_category"];
@@ -329,7 +332,7 @@ if(isset($_POST["placeorderbtn"]))
 			$free_qty = 1;
 			$stmt = mysqli_prepare($connect,"INSERT INTO order_items(item_order,item_product,item_name,item_category,item_price,item_qty,item_subtotal) VALUES(?,?,?,?,?,?,?)");
 			mysqli_stmt_bind_param($stmt,"isssdid",$orderid,$rpid,$rname,$rcategory,$free_price,$free_qty,$free_price);
-			mysqli_stmt_execute($stmt);
+			if(!mysqli_stmt_execute($stmt)) throw new Exception("The checkout operation could not be completed. Please try again.");
 			mysqli_stmt_close($stmt);
 		}
 
@@ -337,7 +340,7 @@ if(isset($_POST["placeorderbtn"]))
 		{
 			$stmt = mysqli_prepare($connect,"UPDATE redemption SET redeem_status='Completed' WHERE redeem_customer=? AND redeem_status='Cart'");
 			mysqli_stmt_bind_param($stmt,"i",$mid);
-			mysqli_stmt_execute($stmt);
+			if(!mysqli_stmt_execute($stmt)) throw new Exception("The checkout operation could not be completed. Please try again.");
 			if(mysqli_stmt_affected_rows($stmt)!==count($reward_cart))
 			{
 				mysqli_stmt_close($stmt);
@@ -348,25 +351,19 @@ if(isset($_POST["placeorderbtn"]))
 
 		$stmt = mysqli_prepare($connect,"DELETE FROM cart WHERE cart_customer=?");
 		mysqli_stmt_bind_param($stmt,"i",$mid);
-		mysqli_stmt_execute($stmt);
+		if(!mysqli_stmt_execute($stmt)) throw new Exception("The checkout operation could not be completed. Please try again.");
 		mysqli_stmt_close($stmt);
 
 		mysqli_commit($connect);
 		$transaction_started = false;
 		unset($_SESSION["checkout_form"]);
-		if($payment==="Credit Card")
-		{
-			header("location:payment.php?order_id=".$orderid);
-		}
-		else
-		{
-			$_SESSION["placed_order_id"] = $orderid;
-			header("location:review.php");
-		}
+		$_SESSION["placed_order_id"] = $orderid;
+		header("location:order_details.php?order_id=".$orderid);
 		exit();
 	}
 	catch(Throwable $error)
 	{
+		if($draft_key!==null) easyorder_card_draft_abort($draft_key,$mid);
 		if($transaction_started)
 		{
 			mysqli_rollback($connect);
@@ -394,7 +391,7 @@ unset($_SESSION["checkout_form"]);
 $saved_delivery_method = $checkout_form["delivery_method"] ?? "Pickup";
 $selected_delivery_method = in_array($saved_delivery_method,array("Pickup","Delivery"),true) ? $saved_delivery_method : "Pickup";
 $saved_payment = $checkout_form["payment"] ?? "";
-$selected_payment = in_array($saved_payment,array("Credit Card","Cash","EasyOrder Wallet"),true) ? $saved_payment : "";
+$selected_payment = in_array($saved_payment,array("Credit Card","Cash","Wallet"),true) ? $saved_payment : "";
 $form_address = $checkout_form["delivery_address"] ?? $saved_address["address"];
 $form_city = $checkout_form["delivery_city"] ?? $saved_address["city"];
 $form_state = $checkout_form["delivery_state"] ?? $saved_address["state"];
@@ -549,9 +546,9 @@ require_once __DIR__ . '/product_catalog_helpers.php';
 
 // Keep the design's Credit Card default, while preserving any selection restored
 // after a failed checkout. Unavailable Wallet falls back to Credit Card.
-$eo_checkout_method = in_array($selected_payment, array('Credit Card','Cash','EasyOrder Wallet'), true)
+$eo_checkout_method = in_array($selected_payment, array('Credit Card','Cash','Wallet'), true)
     ? $selected_payment : 'Credit Card';
-if ($eo_checkout_method === 'EasyOrder Wallet' && !$checkout_wallet) {
+if ($eo_checkout_method === 'Wallet' && !$checkout_wallet) {
     $eo_checkout_method = 'Credit Card';
 }
 $eo_delivery_method = $selected_delivery_method === 'Delivery' ? 'Delivery' : 'Pickup';
@@ -694,7 +691,7 @@ if ($eo_image_ids) {
                                     <span class="eo-checkout-selection" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"/></svg></span>
                                 </label>
                                 <label class="eo-checkout-pay-choice<?php if (!$checkout_wallet) echo ' eo-checkout-pay-disabled'; ?>">
-                                    <input type="radio" name="payment" value="EasyOrder Wallet" <?php if ($eo_checkout_method === 'EasyOrder Wallet') echo 'checked'; ?> <?php if (!$checkout_wallet) echo 'disabled'; ?>>
+                                    <input type="radio" name="payment" value="Wallet" <?php if ($eo_checkout_method === 'Wallet') echo 'checked'; ?> <?php if (!$checkout_wallet) echo 'disabled'; ?>>
                                     <span class="eo-checkout-pay-icon">
                                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 8V6a2 2 0 0 0-2-2H6a4 4 0 0 0-4 4v11a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V10a2 2 0 0 0-2-2H6a2 2 0 0 1 0-4"/><path d="M22 13h-6a3 3 0 0 0 0 6h6"/></svg>
                                     </span>
@@ -705,7 +702,7 @@ if ($eo_image_ids) {
                                 </label>
                             </div>
                         </fieldset>
-                        <div id="eo-checkout-wallet-area" class="eo-checkout-wallet-area" <?php if ($eo_checkout_method !== 'EasyOrder Wallet') echo 'hidden'; ?>>
+                        <div id="eo-checkout-wallet-area" class="eo-checkout-wallet-area" <?php if ($eo_checkout_method !== 'Wallet') echo 'hidden'; ?>>
                             <label for="eo-wallet-pin">Wallet PIN <span>*</span></label>
                             <input id="eo-wallet-pin" name="wallet_pin" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off" placeholder="6-digit Wallet PIN">
                             <small>Enter your PIN to pay. <a href="wallet_pin_recovery.php">Forgot PIN?</a></small>
@@ -742,7 +739,7 @@ if ($eo_image_ids) {
                     <div class="eo-checkout-final-total"><span>Final Total</span><strong id="eo-checkout-total">RM <?php echo number_format((float)$checkout_pricing['total'], 2); ?></strong></div>
                     <p id="eo-checkout-feedback" class="eo-checkout-feedback" role="alert" aria-live="assertive" hidden></p>
                     <button type="submit" name="placeorderbtn" value="1" id="eo-checkout-submit" class="eo-checkout-main-button">
-                        <span id="eo-checkout-button-label"><?php echo $eo_checkout_method === 'Credit Card' ? 'Continue to Payment' : ($eo_checkout_method === 'EasyOrder Wallet' ? 'Pay with Wallet' : 'Place Order'); ?></span>
+                        <span id="eo-checkout-button-label"><?php echo $eo_checkout_method === 'Credit Card' ? 'Continue to Payment' : ($eo_checkout_method === 'Wallet' ? 'Pay with Wallet' : 'Place Order'); ?></span>
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>
                     </button>
                 </div>
