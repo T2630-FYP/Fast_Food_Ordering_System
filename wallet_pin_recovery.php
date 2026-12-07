@@ -74,7 +74,7 @@ if($_SERVER["REQUEST_METHOD"]==="POST" && isset($_POST["change_wallet_pin"]))
 			{
 				throw new Exception("The wallet could not be found.");
 			}
-			$stored_pin = (string)$locked_wallet["wallet_pin_hash"];
+			$stored_pin = (string)$locked_wallet["wallet_pin"];
 			$same_pin = easyorder_wallet_pin_valid($stored_pin)
 				? hash_equals($stored_pin,$new_pin)
 				: password_verify($new_pin,$stored_pin);
@@ -83,7 +83,7 @@ if($_SERVER["REQUEST_METHOD"]==="POST" && isset($_POST["change_wallet_pin"]))
 				$recovery_error_code = "same_pin";
 				throw new Exception("Your new Wallet PIN must be different from your current PIN.");
 			}
-			$stmt = mysqli_prepare($connect,"UPDATE wallets SET wallet_pin_hash=? WHERE wallet_id=? AND wallet_customer=?");
+			$stmt = mysqli_prepare($connect,"UPDATE wallets SET wallet_pin=? WHERE wallet_id=? AND wallet_customer=?");
 			mysqli_stmt_bind_param($stmt,"sii",$new_pin,$locked_wallet["wallet_id"],$mid);
 			if(!mysqli_stmt_execute($stmt))
 			{

@@ -7,7 +7,7 @@ function easyorder_wallet_pin_valid($pin)
 	return preg_match("/^\d{6}$/",(string)$pin)===1;
 }
 
-// The legacy column name is retained. New PINs are six-digit text; an existing
+// PINs are six-digit text. For compatibility, an existing
 // hash is replaced only after the customer supplies the matching original PIN.
 function easyorder_wallet_verify_pin($connect,$wallet,$pin)
 {
@@ -17,7 +17,7 @@ function easyorder_wallet_verify_pin($connect,$wallet,$pin)
 		return false;
 	}
 
-	$stored_pin = (string)$wallet["wallet_pin_hash"];
+	$stored_pin = (string)$wallet["wallet_pin"];
 	if(easyorder_wallet_pin_valid($stored_pin))
 	{
 		return hash_equals($stored_pin,$pin);
@@ -27,7 +27,7 @@ function easyorder_wallet_verify_pin($connect,$wallet,$pin)
 		return false;
 	}
 
-	$stmt = mysqli_prepare($connect,"UPDATE wallets SET wallet_pin_hash=? WHERE wallet_id=? AND wallet_customer=? AND BINARY wallet_pin_hash=?");
+	$stmt = mysqli_prepare($connect,"UPDATE wallets SET wallet_pin=? WHERE wallet_id=? AND wallet_customer=? AND BINARY wallet_pin=?");
 	if(!$stmt)
 	{
 		throw new Exception("The wallet service is temporarily unavailable.");
@@ -54,7 +54,7 @@ function easyorder_wallet_html($value)
 // balance-changing operations so two requests cannot spend the same balance.
 function easyorder_wallet_load($connect,$customer_id,$lock=false)
 {
-	$sql = "SELECT wallet_id,wallet_customer,wallet_pin_hash,wallet_balance,wallet_created_at,wallet_updated_at FROM wallets WHERE wallet_customer=? LIMIT 1";
+	$sql = "SELECT wallet_id,wallet_customer,wallet_pin,wallet_balance,wallet_created_at,wallet_updated_at FROM wallets WHERE wallet_customer=? LIMIT 1";
 	if($lock)
 	{
 		$sql .= " FOR UPDATE";

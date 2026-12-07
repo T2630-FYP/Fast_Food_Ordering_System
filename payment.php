@@ -9,12 +9,15 @@ if(!isset($_SESSION["customer_id"]))
 
 include("dataconnection.php");
 require_once(__DIR__."/customer_navigation.php");
+require_once(__DIR__."/order_workflow.php");
 
 $mid = (int)$_SESSION["customer_id"];
 $order_id = (int)($_POST["order_id"] ?? $_GET["order_id"] ?? 0);
+$draft_key = (string)($_POST["draft"] ?? $_GET["draft"] ?? "");
+$is_open_draft = false;
+$payment_token_key = $draft_key!=="" ? "draft:".$draft_key : $order_id;
 $payment_error = "";
 $cardholder = "";
-$transaction_started = false;
 
 // Escape dynamic values before displaying them in the HTML page.
 function payment_html($value)
@@ -22,19 +25,14 @@ function payment_html($value)
 	return htmlspecialchars((string)$value,ENT_QUOTES,"ISO-8859-1");
 }
 
-// Load only an order owned by the logged-in customer. The optional row lock is
-// used during payment confirmation to stop two requests paying the same order.
-function payment_load_order($connect,$order_id,$customer_id,$lock=false)
+// Final orders are read-only here; draft finalization locks its own transaction.
+function payment_load_order($connect,$order_id,$customer_id)
 {
-	$sql = "SELECT o.order_id,o.order_date,o.order_total,o.order_payment,o.order_payment_status,o.order_status,"
+	$sql = "SELECT o.order_id,o.order_date,o.order_total,o.payment_method,o.payment_status,o.order_status,"
 		."p.payment_id,p.payment_reference,p.payment_method AS saved_payment_method,"
 		."p.payment_amount,p.payment_status AS saved_payment_status,p.payment_paid_at "
 		."FROM orders o LEFT JOIN payments p ON p.payment_order=o.order_id "
 		."WHERE o.order_id=? AND o.order_customer=? AND o.order_isDelete=0 LIMIT 1";
-	if($lock)
-	{
-		$sql .= " FOR UPDATE";
-	}
 
 	$stmt = mysqli_prepare($connect,$sql);
 	if(!$stmt)
@@ -56,46 +54,62 @@ function payment_load_order($connect,$order_id,$customer_id,$lock=false)
 
 // Load the requested order before deciding which payment state to display.
 $order = null;
-if($order_id>0)
+try
 {
-	try
-	{
-		$order = payment_load_order($connect,$order_id,$mid);
-	}
-	catch(Throwable $error)
-	{
-		$payment_error = "The payment request is temporarily unavailable. Please try again.";
-	}
+    if($draft_key!=="")
+    {
+        $draft=easyorder_card_draft_load($connect,$draft_key,$mid);
+        if($draft && $draft["draft_order"])
+        {
+            $order_id=(int)$draft["draft_order"];
+            $order=payment_load_order($connect,$order_id,$mid);
+        }
+        else if($draft)
+        {
+            $draft_data=json_decode($draft["draft_data"],true,512,JSON_THROW_ON_ERROR);
+            $subtotal=0.00;
+            foreach($draft_data["products"] as $item)$subtotal+=(float)$item["product_price"]*(int)$item["cart_qty"];
+            $pricing=easyorder_order_pricing($subtotal,$draft_data["delivery"]);
+            $order=array("order_id"=>0,"order_date"=>$draft["draft_created_at"],"order_total"=>$pricing["total"],"payment_method"=>"Credit Card","payment_status"=>null,"order_status"=>null,"saved_payment_status"=>null,"payment_reference"=>null,"payment_paid_at"=>null);
+            $is_open_draft=true;
+        }
+    }
+    else if($order_id>0) $order=payment_load_order($connect,$order_id,$mid);
+}
+catch(Throwable $error)
+{
+    $payment_error="The payment request is temporarily unavailable. Please try again.";
 }
 
-// Process only POST requests for an unpaid card order.
+// Only an internal, owner-bound card draft accepts payment or cancellation.
 if(!$order)
 {
-	// Use the same unavailable response for invalid and unauthorized order IDs.
-	http_response_code(404);
+    http_response_code(404);
 }
-else if($_SERVER["REQUEST_METHOD"]==="POST" && $order["order_payment"]==="Credit Card" && $order["order_payment_status"]!=="Paid")
+else if($_SERVER["REQUEST_METHOD"]==="POST" && $is_open_draft)
 {
-	// The one-time token protects the payment action from repeated or forged requests.
-	$submitted_token = (string)($_POST["payment_token"] ?? "");
-	$stored_token = (string)($_SESSION["payment_tokens"][$order_id] ?? "");
-	$valid_token = $submitted_token!=="" && $stored_token!=="" && hash_equals($stored_token,$submitted_token);
-
-	if(!$valid_token)
-	{
-		$payment_error = "This payment request was already submitted or has expired. Please refresh the page and try again.";
-	}
-	else if(isset($_POST["cancel_payment"]))
-	{
-		// Cancelling consumes the token but deliberately leaves the payment Pending.
-		unset($_SESSION["payment_tokens"][$order_id]);
-		header("location:payment.php?order_id=".$order_id."&cancelled=1");
-		exit();
-	}
-	else if(isset($_POST["pay_now"]))
-	{
-		// Card values exist only for this request. They are validated below and
-		// are never written to the database, session, URL or page response.
+    $submitted_token=(string)($_POST["payment_token"] ?? "");
+    $stored_token=(string)($_SESSION["payment_tokens"][$payment_token_key] ?? "");
+    if($submitted_token==="" || $stored_token==="" || !hash_equals($stored_token,$submitted_token))
+    {
+        $payment_error="This payment request was already submitted or has expired. Please refresh the page and try again.";
+    }
+    else if(isset($_POST["cancel_payment"]))
+    {
+        try
+        {
+            $finished=easyorder_card_draft_finish($connect,$draft_key,$mid,true);
+            unset($_SESSION["payment_tokens"][$payment_token_key]);
+            header("location:order_details.php?order_id=".(int)$finished["order_id"]);
+            exit();
+        }
+        catch(Throwable $error)
+        {
+            $payment_error="The cancellation could not be completed. Please try again.";
+        }
+    }
+    else if(isset($_POST["pay_now"]))
+    {
 		$cardholder = trim((string)($_POST["cardholder"] ?? ""));
 		$card_number = preg_replace("/\D/","",(string)($_POST["card_number"] ?? ""));
 		$expiry = trim((string)($_POST["expiry"] ?? ""));
@@ -131,106 +145,31 @@ else if($_SERVER["REQUEST_METHOD"]==="POST" && $order["order_payment"]==="Credit
 			}
 			else if($card_number==="4000000000000002")
 			{
-				$payment_error = "The simulated payment was declined. No charge was made and the order remains Pending.";
+				$payment_error = "The simulated payment was declined. Please check your card details and try again.";
 			}
 		}
 
-		if($payment_error==="")
-		{
-			// Update the payment metadata and order payment status atomically.
-			try
-			{
-				mysqli_begin_transaction($connect);
-				$transaction_started = true;
-				// Lock and re-read the order so concurrent requests cannot both pay it.
-				$locked_order = payment_load_order($connect,$order_id,$mid,true);
-
-				if(!$locked_order || $locked_order["order_payment"]!=="Credit Card")
-				{
-					throw new Exception("This order is not available for card payment.");
-				}
-
-				if($locked_order["order_payment_status"]==="Paid")
-				{
-					// A repeated request is treated as the existing successful payment.
-					mysqli_commit($connect);
-					$transaction_started = false;
-					unset($_SESSION["payment_tokens"][$order_id]);
-					header("location:payment.php?order_id=".$order_id."&result=success");
-					exit();
-				}
-
-				if($locked_order["order_payment_status"]!=="Pending")
-				{
-					throw new Exception("This order is not awaiting payment.");
-				}
-
-				if(empty($locked_order["payment_id"]))
-				{
-					// Create safe Pending metadata for an older card order that predates
-					// the payments table, without storing any card details.
-					$method = "Credit Card";
-					$amount = (float)$locked_order["order_total"];
-					$stmt = mysqli_prepare($connect,"INSERT INTO payments(payment_order,payment_method,payment_amount,payment_status) VALUES(?,?,?,'Pending')");
-					mysqli_stmt_bind_param($stmt,"isd",$order_id,$method,$amount);
-					if(!mysqli_stmt_execute($stmt))
-					{
-						mysqli_stmt_close($stmt);
-						throw new Exception("The payment record could not be created.");
-					}
-					mysqli_stmt_close($stmt);
-				}
-				else if($locked_order["saved_payment_status"]!=="Pending")
-				{
-					throw new Exception("This payment is not awaiting confirmation.");
-				}
-
-				// Generate the non-sensitive transaction reference and Malaysian paid time.
-				$reference = "EO-".date("YmdHis")."-".str_pad((string)$order_id,6,"0",STR_PAD_LEFT)."-".strtoupper(bin2hex(random_bytes(3)));
-				$paid_at = date("Y-m-d H:i:s");
-				$amount = (float)$locked_order["order_total"];
-
-				// Mark both linked records Paid inside the same transaction.
-				$stmt = mysqli_prepare($connect,"UPDATE payments SET payment_reference=?,payment_method='Credit Card',payment_amount=?,payment_status='Paid',payment_paid_at=? WHERE payment_order=? AND payment_status='Pending'");
-				mysqli_stmt_bind_param($stmt,"sdsi",$reference,$amount,$paid_at,$order_id);
-				if(!mysqli_stmt_execute($stmt) || mysqli_stmt_affected_rows($stmt)!==1)
-				{
-					mysqli_stmt_close($stmt);
-					throw new Exception("The payment could not be confirmed.");
-				}
-				mysqli_stmt_close($stmt);
-
-				$stmt = mysqli_prepare($connect,"UPDATE orders SET order_payment_status='Paid' WHERE order_id=? AND order_customer=? AND order_payment_status='Pending'");
-				mysqli_stmt_bind_param($stmt,"ii",$order_id,$mid);
-				if(!mysqli_stmt_execute($stmt) || mysqli_stmt_affected_rows($stmt)!==1)
-				{
-					mysqli_stmt_close($stmt);
-					throw new Exception("The order payment status could not be confirmed.");
-				}
-				mysqli_stmt_close($stmt);
-
-				// Commit once so partial payment success cannot be stored.
-				mysqli_commit($connect);
-				$transaction_started = false;
-				unset($_SESSION["payment_tokens"][$order_id]);
-				header("location:payment.php?order_id=".$order_id."&result=success");
-				exit();
-			}
-			catch(Throwable $error)
-			{
-				if($transaction_started)
-				{
-					mysqli_rollback($connect);
-					$transaction_started = false;
-				}
-				$payment_error = "Payment could not be completed. No charge was made and the order remains Pending.";
-			}
-		}
-	}
+        if($payment_error==="")
+        {
+            try
+            {
+                $finished=easyorder_card_draft_finish($connect,$draft_key,$mid,false);
+                unset($_SESSION["payment_tokens"][$payment_token_key]);
+                header("location:payment.php?order_id=".(int)$finished["order_id"]);
+                exit();
+            }
+            catch(Throwable $error)
+            {
+                $payment_error=$error instanceof mysqli_sql_exception
+                    ? "Payment could not be completed. Please try again."
+                    : $error->getMessage();
+            }
+        }
+    }
 }
 
 // Reload the authoritative database values after validation or payment handling.
-if($order)
+if($order && !$is_open_draft)
 {
 	try
 	{
@@ -244,8 +183,8 @@ if($order)
 }
 
 // Select one clear page state: success, payable, or unavailable.
-$payment_success = $order && $order["order_payment_status"]==="Paid" && $order["saved_payment_status"]==="Paid" && !empty($order["payment_reference"]) && !empty($order["payment_paid_at"]);
-$payment_available = $order && $order["order_payment"]==="Credit Card" && $order["order_payment_status"]==="Pending";
+$payment_success = $order && $order["payment_method"]==="Credit Card" && $order["payment_status"]==="Paid" && $order["saved_payment_status"]==="Paid" && !empty($order["payment_reference"]) && !empty($order["payment_paid_at"]);
+$payment_available = $is_open_draft;
 
 if($payment_available)
 {
@@ -254,11 +193,11 @@ if($payment_available)
 	{
 		$_SESSION["payment_tokens"] = array();
 	}
-	if(!isset($_SESSION["payment_tokens"][$order_id]))
+	if(!isset($_SESSION["payment_tokens"][$payment_token_key]))
 	{
-		$_SESSION["payment_tokens"][$order_id] = bin2hex(random_bytes(32));
+		$_SESSION["payment_tokens"][$payment_token_key] = bin2hex(random_bytes(32));
 	}
-	$payment_token = $_SESSION["payment_tokens"][$order_id];
+	$payment_token = $_SESSION["payment_tokens"][$payment_token_key];
 }
 ?>
 
@@ -270,7 +209,7 @@ if($payment_available)
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Card Payment</title>
-<link rel="stylesheet" href="public.css?v=20261024-shell1">
+<link rel="stylesheet" href="public.css?v=20261104-order-status1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@600&amp;display=swap">
 </head>
 
@@ -311,16 +250,14 @@ if($payment_available)
 
 <div class="checkout-page-heading payment-page-heading"><!-- Payment page heading and history link -->
 <div>
-<p class="checkout-step-label">SECURE PROTOTYPE</p>
 <h2 class="section-title">Card Payment</h2>
-<p class="intro">Complete the simulated payment for Order #<?php echo (int)$order["order_id"]; ?>.</p>
+<p class="intro"><?php if($is_open_draft) { ?>Complete the card payment for your order.<?php } else { ?>Complete the simulated payment for Order #<?php echo (int)$order["order_id"]; ?>.<?php } ?></p>
 </div>
-<a class="checkout-return-link" href="order_history.php">View Order History</a>
+<a class="checkout-return-link" href="order_history.php">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M19 12H5m7-7-7 7 7 7"/></svg>
+View Order History
+</a>
 </div>
-
-<?php if(isset($_GET["cancelled"])) { ?>
-<div class="checkout-message checkout-message-warning" role="status">Payment was cancelled. No charge was made and this order remains Pending.</div>
-<?php } ?>
 
 <?php if($payment_error!=="") { ?>
 <div class="checkout-message checkout-message-error" role="alert"><?php echo payment_html($payment_error); ?></div>
@@ -329,15 +266,12 @@ if($payment_available)
 <div class="payment-layout"><!-- Desktop payment form and order summary columns -->
 <section class="payment-form-card" aria-labelledby="card-details-heading"><!-- Simulated card input form -->
 <div class="payment-card-heading">
-<div>
 <h3 id="card-details-heading">Card Details</h3>
-<p>This is a local FYP payment simulation. No real charge will be made.</p>
-</div>
-<span class="payment-secure-badge">Secure Simulation</span>
 </div>
 
 <form id="payment-form" method="post" action="payment.php" autocomplete="off">
 <input type="hidden" name="order_id" value="<?php echo (int)$order["order_id"]; ?>">
+<?php if($draft_key!=="") { ?><input type="hidden" name="draft" value="<?php echo payment_html($draft_key); ?>"><?php } ?>
 <input type="hidden" name="payment_token" value="<?php echo payment_html($payment_token); ?>">
 
 <div class="payment-field">
@@ -373,24 +307,24 @@ if($payment_available)
 <aside class="payment-order-card" aria-labelledby="payment-summary-heading"><!-- Current order payment summary -->
 <h3 id="payment-summary-heading">Payment Summary</h3>
 <dl class="payment-summary-list">
-<div><dt>Order ID</dt><dd>#<?php echo (int)$order["order_id"]; ?></dd></div>
+<div><dt>Order ID</dt><dd><?php echo $is_open_draft ? "Assigned on confirmation" : "#".(int)$order["order_id"]; ?></dd></div>
 <div><dt>Order Date</dt><dd><?php echo payment_html(date("d M Y, h:i A",strtotime($order["order_date"]))); ?></dd></div>
 <div><dt>Payment Method</dt><dd>Credit / Debit Card</dd></div>
-<div><dt>Order Status</dt><dd><?php echo payment_html($order["order_status"]); ?></dd></div>
-<div><dt>Payment Status</dt><dd><span class="payment-status-badge payment-status-pending">Pending</span></dd></div>
+
 </dl>
 <div class="payment-amount-row"><span>Amount to Pay</span><strong>RM <?php echo number_format((float)$order["order_total"],2); ?></strong></div>
-<p class="payment-summary-note">Your order already exists. Cancelling or a failed validation will not mark it as Paid.</p>
 </aside>
 </div>
 
 <?php } else { ?>
 
 <section class="payment-unavailable-card"><!-- Invalid or unavailable payment state -->
-<h2>Payment Unavailable</h2>
+<h2><?php echo $order && $order["payment_status"]==="Cancelled" ? "Payment Cancelled" : "Payment Unavailable"; ?></h2>
 <?php if($payment_error!=="") { ?>
 <p><?php echo payment_html($payment_error); ?></p>
-<?php } else if($order && $order["order_payment"]!=="Credit Card") { ?>
+<?php } else if($order && $order["payment_status"]==="Cancelled") { ?>
+<p>The card payment for this order was cancelled.</p>
+<?php } else if($order && $order["payment_method"]!=="Credit Card") { ?>
 <p>This order does not use card payment.</p>
 <?php } else { ?>
 <p>This payment request is invalid or no longer available.</p>
