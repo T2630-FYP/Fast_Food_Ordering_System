@@ -76,19 +76,19 @@ function easyorder_send_order_confirmation_email($order,$items)
 	$closing = array("We hope you enjoy your meal!","Best regards,","EasyOrder Team");
 	$lines = array($greeting,"",$intro,"",$order_number,"","Order Summary");
 	$table = '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%">';
-	$divider = '<div style="border-top:1px solid #e0e0e0;margin:26px 0"></div>';
+	$divider = '<div style="border-top:1px solid #e0e0e0;margin:12px 0"></div>';
 	$row = static function($label,$value,$emphasis=false) use($escape)
 	{
 		$weight = $emphasis ? "font-weight:bold;" : "";
-		return '<tr><td style="padding:10px 12px 10px 0;'.$weight.'">'.$escape($label).'</td>'
-			.'<td align="right" style="padding:10px 0;white-space:nowrap;'.$weight.'">'.$escape($value).'</td></tr>';
+		return '<tr><td style="padding:4px 12px 4px 0;'.$weight.'">'.$escape($label).'</td>'
+			.'<td align="right" style="padding:4px 0;white-space:nowrap;'.$weight.'">'.$escape($value).'</td></tr>';
 	};
 	$html = '<!doctype html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>'
-		.'<body style="margin:0"><div style="padding:12px;color:#161616;background-color:#fff;font-size:17px;line-height:1.5;font-family:Arial,sans-serif">'
-		.'<p style="margin:0 0 18px">'.$escape($greeting).'</p>'
-		.'<p style="margin:0 0 18px">'.$escape($intro).'</p>'
+		.'<body style="margin:0"><div style="box-sizing:border-box;max-width:640px;padding:12px;color:#161616;background-color:#fff;font-size:17px;line-height:1.35;font-family:Arial,sans-serif">'
+		.'<p style="margin:0 0 8px">'.$escape($greeting).'</p>'
+		.'<p style="margin:0 0 8px">'.$escape($intro).'</p>'
 		.'<p style="margin:0"><strong>'.$escape($order_number).'</strong></p>'.$divider
-		.'<h2 style="margin:0 0 10px;font-size:17px">Order Summary</h2>'.$table;
+		.'<h2 style="margin:0 0 4px;font-size:17px">Order Summary</h2>'.$table;
 
 	foreach($items as $item)
 	{
@@ -119,8 +119,9 @@ function easyorder_send_order_confirmation_email($order,$items)
 	{
 		$lines[] = "";
 		$lines[] = $line;
-		$html .= '<p style="margin:0 0 18px">'.$escape($line).'</p>';
 	}
+	$html .= '<p style="margin:0 0 8px">'.$escape($closing[0]).'</p>'
+		.'<p style="margin:0">'.$escape($closing[1]).'<br>'.$escape($closing[2]).'</p>';
 	$html .= '</div></body></html>';
 
 	$boundary = "easyorder-".bin2hex(random_bytes(16));
