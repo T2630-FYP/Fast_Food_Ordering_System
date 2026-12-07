@@ -15,6 +15,7 @@ require_once(__DIR__."/order_workflow.php");
 
 $mid = (int)$_SESSION["customer_id"];
 $states = array("Johor","Kedah","Kelantan","Melaka","Negeri Sembilan","Pahang","Perak","Perlis","Pulau Pinang","Sabah","Sarawak","Selangor","Terengganu","Kuala Lumpur","Labuan","Putrajaya");
+$delivery_area = easyorder_delivery_area();
 
 function checkout_html($value)
 {
@@ -91,15 +92,6 @@ if(isset($_POST["placeorderbtn"]))
 			throw new Exception("Please select pickup or delivery.");
 		}
 
-		if(!in_array($payment,array("Credit Card","Cash","Wallet"),true))
-		{
-			throw new Exception("Please select a valid payment method.");
-		}
-		if($payment==="Wallet" && !easyorder_wallet_pin_valid($wallet_pin))
-		{
-			throw new Exception("Enter your 6-digit Wallet PIN to pay with EasyOrder Wallet.");
-		}
-
 		$delivery = $delivery_method==="Delivery" ? "Yes" : "No";
 		$address = "";
 		if($delivery==="Yes")
@@ -114,6 +106,19 @@ if(isset($_POST["placeorderbtn"]))
 			{
 				throw new Exception("The delivery address is too long. Please shorten it and try again.");
 			}
+			if(!easyorder_delivery_area_matches($delivery_address,$delivery_city,$delivery_state,$delivery_postcode))
+			{
+				throw new Exception($delivery_area["message"]);
+			}
+		}
+
+		if(!in_array($payment,array("Credit Card","Cash","Wallet"),true))
+		{
+			throw new Exception("Please select a valid payment method.");
+		}
+		if($payment==="Wallet" && !easyorder_wallet_pin_valid($wallet_pin))
+		{
+			throw new Exception("Enter your 6-digit Wallet PIN to pay with EasyOrder Wallet.");
 		}
 
 		// Cash awaits manual collection. Wallet becomes Paid only after its debit.
@@ -528,7 +533,7 @@ catch(Throwable $error)
 <title>Checkout</title>
 <link rel="stylesheet" href="public.css?v=20261028-checkout1">
 <link rel="stylesheet" href="customer.css?v=20261029-food-bg1">
-<script src="customer.js?v=20261028-checkout1" defer></script>
+<script src="customer.js?v=20261207-delivery-area" defer></script>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@600&amp;display=swap">
 </head>
 
@@ -630,20 +635,21 @@ if ($eo_image_ids) {
                                         <span class="eo-checkout-fee">RM <?php echo number_format(EASYORDER_DELIVERY_FEE, 2); ?></span>
                                     </span>
                                     <span class="eo-checkout-fulfil-bottom">
-                                        <span class="eo-checkout-fulfil-description">Delivered straight to your address.</span>
+                                        <span class="eo-checkout-fulfil-description">Available in Mount Austin, Johor Bahru only.</span>
                                         <span class="eo-checkout-selection" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"/></svg></span>
                                     </span>
                                 </label>
                             </div>
                         </fieldset>
                         <!-- Address appears ONLY when Delivery is selected; backend still validates it. -->
-                        <div id="eo-checkout-delivery-address" class="eo-checkout-address" <?php if ($eo_delivery_method !== 'Delivery') echo 'hidden'; ?>>
+                        <div id="eo-checkout-delivery-address" class="eo-checkout-address" data-delivery-area="<?php echo checkout_html(json_encode($delivery_area)); ?>" <?php if ($eo_delivery_method !== 'Delivery') echo 'hidden'; ?>>
                             <h3>Delivery Address</h3>
                             <p class="eo-checkout-address-note"><?php echo $has_saved_address ? "Your saved address is filled in below. Changes apply only to this order." : "Enter an address for this order."; ?></p>
+                            <p id="eo-checkout-delivery-note" class="eo-checkout-address-note">Use postcode <?php echo checkout_html($delivery_area["postcode"]); ?> and include Mount Austin in your address.</p>
                             <div class="eo-checkout-address-fields">
                                 <div class="eo-checkout-field eo-checkout-field-full">
                                     <label for="eo-delivery-address">Address <span>*</span></label>
-                                    <input id="eo-delivery-address" name="delivery_address" type="text" autocomplete="street-address" maxlength="140" value="<?php echo checkout_html($form_address); ?>" placeholder="House number, building, street and unit number">
+                                    <input id="eo-delivery-address" name="delivery_address" type="text" autocomplete="street-address" aria-describedby="eo-checkout-delivery-note eo-checkout-address-feedback" maxlength="140" value="<?php echo checkout_html($form_address); ?>" placeholder="House number, street and area">
                                 </div>
                                 <div class="eo-checkout-field">
                                     <label for="eo-delivery-city">City <span>*</span></label>
@@ -663,6 +669,7 @@ if ($eo_image_ids) {
                                     <input id="eo-delivery-postcode" name="delivery_postcode" type="text" inputmode="numeric" pattern="[0-9]{5}" maxlength="5" autocomplete="postal-code" value="<?php echo checkout_html($form_postcode); ?>" placeholder="5-digit postcode">
                                 </div>
                             </div>
+                            <p id="eo-checkout-address-feedback" class="eo-checkout-feedback" role="alert" hidden></p>
                         </div>
                     </div>
                 </section>

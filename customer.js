@@ -1238,26 +1238,33 @@
     const buttonLabel = document.getElementById('eo-checkout-button-label');
     const submitButton = document.getElementById('eo-checkout-submit');
     const feedback = document.getElementById('eo-checkout-feedback');
+    const addressFeedback = document.getElementById('eo-checkout-address-feedback');
     const addressFields = [
         document.getElementById('eo-delivery-address'),
         document.getElementById('eo-delivery-city'),
         document.getElementById('eo-delivery-state'),
         document.getElementById('eo-delivery-postcode')
     ];
+    const [address, city, state, postcode] = addressFields;
+    const deliveryAreaRule = JSON.parse(deliveryArea.dataset.deliveryArea);
+    const locality = new RegExp(deliveryAreaRule.locality_pattern, 'i');
+    const normalizeLocation = value => value.trim().replace(/\s+/g, ' ').toLowerCase();
     let isSubmitting = false;
     const money = amount => 'RM ' + amount.toFixed(2);
     const selected = name => {
         const input = form.querySelector('input[name="' + name + '"]:checked');
         return input ? input.value : '';
     };
-    const showError = (message, element) => {
-        feedback.textContent = message;
-        feedback.hidden = false;
+    const showError = (message, element, target = feedback) => {
+        target.textContent = message;
+        target.hidden = false;
         if (element) element.focus();
     };
     const clearError = () => {
-        feedback.textContent = '';
-        feedback.hidden = true;
+        for (const target of [feedback, addressFeedback]) {
+            target.textContent = '';
+            target.hidden = true;
+        }
     };
 
     function refresh() {
@@ -1298,14 +1305,21 @@
             for (const field of addressFields) {
                 if (!field.value.trim()) {
                     event.preventDefault();
-                    showError('Please complete all delivery address fields.', field);
+                    showError('Please complete all delivery address fields.', field, addressFeedback);
                     return;
                 }
             }
-            const postcode = document.getElementById('eo-delivery-postcode');
             if (!/^\d{5}$/.test(postcode.value.trim())) {
                 event.preventDefault();
-                showError('Please enter a valid 5-digit postcode.', postcode);
+                showError('Please enter a valid 5-digit postcode.', postcode, addressFeedback);
+                return;
+            }
+            if (!locality.test(address.value.trim()) ||
+                postcode.value.trim() !== deliveryAreaRule.postcode ||
+                normalizeLocation(city.value) !== normalizeLocation(deliveryAreaRule.city) ||
+                normalizeLocation(state.value) !== normalizeLocation(deliveryAreaRule.state)) {
+                event.preventDefault();
+                showError(deliveryAreaRule.message, address, addressFeedback);
                 return;
             }
         }

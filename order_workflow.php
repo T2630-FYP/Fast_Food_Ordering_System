@@ -34,6 +34,36 @@ function easyorder_can_confirm_cash($order)
         && $order["payment_status"]==="Pending" && $order["order_status"]!=="Cancelled";
 }
 
+function easyorder_delivery_area()
+{
+    return array(
+        "city" => "Johor Bahru",
+        "state" => "Johor",
+        "postcode" => "81100",
+        "locality_pattern" => '\bMount[\s-]+Austin(?=\s*(?:[,.;]|$))',
+        "message" => "Delivery is available only in Mount Austin, Johor Bahru (81100). Enter a Mount Austin address or choose Pickup."
+    );
+}
+
+function easyorder_delivery_area_matches($address,$city,$state,$postcode)
+{
+    $area = easyorder_delivery_area();
+    $city = preg_replace('/\s+/'," ",trim($city));
+
+    return $postcode===$area["postcode"]
+        && strcasecmp($city,$area["city"])===0
+        && strcasecmp($state,$area["state"])===0
+        && preg_match('~'.$area["locality_pattern"].'~i',trim($address))===1;
+}
+
+// Card drafts store the combined street, postcode city, state string.
+function easyorder_delivery_address_is_covered($address)
+{
+    return is_string($address)
+        && preg_match('/\A(.+),\s*([0-9]{5})\s+([^,]+),\s*([^,]+)\z/s',$address,$parts)===1
+        && easyorder_delivery_area_matches($parts[1],$parts[3],trim($parts[4]),$parts[2]);
+}
+
 // Bind every value, fail the whole transaction if a statement cannot execute.
 function easyorder_order_query($db,$sql,$types="",$values=array())
 {
@@ -182,6 +212,10 @@ function easyorder_card_draft_finish($db,$key,$customer,$cancel)
         $rewards=$data["rewards"];
         $delivery=$data["delivery"];
         $address=$data["address"];
+        if(!$cancel && $delivery==="Yes" && !easyorder_delivery_address_is_covered($address))
+        {
+            throw new RuntimeException(easyorder_delivery_area()["message"]);
+        }
         $subtotal=0.00;
         foreach($products as $item) $subtotal+=(float)$item["product_price"]*(int)$item["cart_qty"];
         $pricing=easyorder_order_pricing($subtotal,$delivery);
