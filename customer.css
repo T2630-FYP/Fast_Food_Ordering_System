@@ -2506,7 +2506,7 @@ body.customer-checkout-page { background: #FCF8F2; }
 #main.eo-order-history .eo-history-title {
     color: #371C23;
     margin: 0 0 5px;
-    font-family: Georgia, "Bookman Old Style", serif;
+    font-family: "Segoe UI", Arial, sans-serif;
     font-size: 40px;
     font-weight: 800;
     letter-spacing: -1px;
@@ -2666,9 +2666,7 @@ body.customer-checkout-page { background: #FCF8F2; }
 }
 
 #main.eo-order-history .eo-history-badge.order-status-paid,
-#main.eo-order-history .eo-history-badge.order-status-completed,
-#main.eo-order-history .eo-history-badge.order-status-delivered,
-#main.eo-order-history .eo-history-badge.order-status-picked-up {
+#main.eo-order-history .eo-history-badge.order-status-completed {
     background: #E2F7ED;
     color: #10874C;
 }
@@ -2680,14 +2678,11 @@ body.customer-checkout-page { background: #FCF8F2; }
     color: #93610D;
 }
 
-#main.eo-order-history .eo-history-badge.order-status-unpaid,
-#main.eo-order-history .eo-history-badge.order-status-failed,
 #main.eo-order-history .eo-history-badge.order-status-cancelled {
     background: #FCE7E9;
     color: #C8102E;
 }
 
-#main.eo-order-history .eo-history-badge.order-status-delivery,
 #main.eo-order-history .eo-history-badge.order-status-out-for-delivery {
     background: #E6F0FB;
     color: #27689B;

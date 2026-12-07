@@ -809,15 +809,21 @@
 
     document.addEventListener("submit", async function (event) {
         const form = event.target;
-        if (event.defaultPrevented || !form.matches("#signup-form") || !root.contains(form)
+        const isLogin = form.matches(".login-form");
+        if (event.defaultPrevented || (!isLogin && !form.matches("#signup-form")) || !root.contains(form)
             || !window.fetch || !window.FormData) return;
         const url = new URL(form.action);
-        if (authView(url) !== "signup" || form.method.toLowerCase() !== "post") return;
+        if (authView(url) !== (isLogin ? "login" : "signup") || form.method.toLowerCase() !== "post") return;
         event.preventDefault();
         if (busy || submitting) return;
 
         const payload = new FormData(form);
+        if (isLogin) {
+            const button = form.querySelector('[name="loginbtn"]');
+            if (button) payload.set(button.name, button.value);
+        }
         const position = {left: scrollX, top: scrollY};
+        const panelTop = frame.querySelector(".eo-auth-form-panel").scrollTop;
         submitting = true;
         root.inert = true;
         root.setAttribute("aria-busy", "true");
@@ -828,10 +834,22 @@
             const response = await fetch(url.href, {
                 method: "POST", body: payload, credentials: "same-origin", cache: "no-store"
             });
-            if (!response.ok) throw new Error("Registration response unavailable");
+            if (!response.ok) throw new Error("Authentication response unavailable");
             const destination = new URL(response.url);
+            if (isLogin && authView(destination) !== "login") {
+                // Follow PHP's successful login redirect without replaying credentials.
+                location.assign(destination.href);
+                return;
+            }
             const incoming = new DOMParser().parseFromString(await response.text(), "text/html");
-            if (authView(destination) === "login") {
+            if (isLogin) {
+                const data = await prepareAuthPage(incoming, destination);
+                if (!data.nextPanel.querySelector(".form-message-error,.field-error")) throw new Error("Missing login feedback");
+                frame.querySelector(".eo-auth-form-panel").replaceWith(document.importNode(data.nextPanel, true));
+                root.inert = false;
+                initializePanel(data);
+                document.title = incoming.title;
+            } else if (authView(destination) === "login") {
                 // Reuse this exact response so the PHP success notice is not consumed twice.
                 submitting = false;
                 await switchPage(destination, "push", incoming);
@@ -853,17 +871,19 @@
                 location.assign(destination.href);
             }
         } catch (error) {
-            const currentForm = root.querySelector("#signup-form");
+            const currentForm = root.querySelector(isLogin ? ".login-form" : "#signup-form");
             if (currentForm) {
-                let notice = currentForm.parentElement.querySelector("[data-eo-registration-error]");
+                const marker = isLogin ? "data-eo-login-error" : "data-eo-registration-error";
+                let notice = currentForm.parentElement.querySelector(isLogin ? ".login-feedback.form-message-error" : "[" + marker + "]");
                 if (!notice) {
                     notice = document.createElement("p");
-                    notice.className = "form-message form-message-error";
+                    notice.className = "form-message form-message-error" + (isLogin ? " login-feedback" : "");
                     notice.setAttribute("role", "alert");
-                    notice.setAttribute("data-eo-registration-error", "");
+                    notice.setAttribute(marker, "");
                     currentForm.before(notice);
                 }
-                notice.textContent = "We couldn't confirm your registration. Please try signing in before submitting again.";
+                notice.textContent = isLogin ? "We couldn't confirm your sign-in. Please try again."
+                    : "We couldn't confirm your registration. Please try signing in before submitting again.";
             }
         } finally {
             submitting = false;
@@ -873,6 +893,7 @@
                 root.removeAttribute("aria-busy");
                 root.dataset.authTransition = "idle";
             }
+            if (isLogin) frame.querySelector(".eo-auth-form-panel").scrollTop = panelTop;
             if (scrollX !== position.left || scrollY !== position.top) scrollTo(Object.assign({behavior: "instant"}, position));
             const next = queued;
             queued = null;
@@ -1248,11 +1269,11 @@
         totalLabel.textContent = money(total);
         deliveryArea.hidden = !delivery;
         addressFields.forEach(field => { field.required = delivery; });
-        walletArea.hidden = payment !== 'EasyOrder Wallet';
-        walletPin.required = payment === 'EasyOrder Wallet';
-        if (payment !== 'EasyOrder Wallet') walletPin.value = '';
+        walletArea.hidden = payment !== 'Wallet';
+        walletPin.required = payment === 'Wallet';
+        if (payment !== 'Wallet') walletPin.value = '';
         buttonLabel.textContent = payment === 'Credit Card' ? 'Continue to Payment'
-            : payment === 'EasyOrder Wallet' ? 'Pay with Wallet' : 'Place Order';
+            : payment === 'Wallet' ? 'Pay with Wallet' : 'Place Order';
         clearError();
     }
 
@@ -1288,7 +1309,7 @@
                 return;
             }
         }
-        if (payment === 'EasyOrder Wallet' && !/^\d{6}$/.test(walletPin.value)) {
+        if (payment === 'Wallet' && !/^\d{6}$/.test(walletPin.value)) {
             event.preventDefault();
             showError('Please enter your 6-digit Wallet PIN.', walletPin);
             return;

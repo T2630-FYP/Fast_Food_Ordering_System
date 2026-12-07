@@ -1,7 +1,8 @@
 <?php
 
-// Log the customer out completely, then return to the canonical home page.
+// The admin shell returns staff to Admin Login; customer logout still uses Home.
 session_start();
+$destination = isset($_GET['from']) && $_GET['from']==='admin' ? 'admin_login.php' : './';
 $_SESSION = [];
 
 if (ini_get('session.use_cookies')) {
@@ -19,5 +20,5 @@ if (ini_get('session.use_cookies')) {
 
 session_destroy();
 header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
-header('Location: ./', true, 303);
+header('Location: '.$destination, true, 303);
 exit;
