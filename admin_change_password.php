@@ -1,14 +1,9 @@
 <?php
 
-// Only a signed-in administrator can change an administrator password.
-session_start();
-if(!isset($_SESSION["admin_id"]))
-{
-	header("Location: admin_login.php");
-	exit();
-}
-
-include("dataconnection.php");
+// Authenticate the current database identity before any page query or action.
+require_once(__DIR__."/admin_auth.php");
+$admin_identity = easyorder_admin_require_login(true);
+easyorder_admin_require_permission("password");
 require_once("admin_shell.php");
 
 $current_admin_id = (string)$_SESSION["admin_id"];
@@ -25,6 +20,16 @@ $password_csrf = $_SESSION["admin_password_csrf"];
 function admin_password_html($value)
 {
 	return htmlspecialchars((string)$value,ENT_QUOTES,"UTF-8");
+}
+
+// Each field has its own accessible visibility control and SVG mask.
+function admin_password_toggle($id)
+{
+	$id = admin_password_html($id);
+	echo '<button type="button" class="admin-password-toggle" data-admin-password-toggle aria-controls="'.$id.'" aria-label="Show password" aria-pressed="false" hidden>
+		<svg class="admin-password-eye-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M2 12s3.7-7 10-7 10 7 10 7-3.7 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+		<svg class="admin-password-eye-closed" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><defs><mask id="'.$id.'-eye-gap" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24"><rect width="24" height="24" fill="white" stroke="none"/><path d="M3 3l18 18" stroke="black" stroke-width="4.6"/></mask></defs><g mask="url(#'.$id.'-eye-gap)"><path d="M2 12s3.7-7 10-7 10 7 10 7-3.7 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></g><path d="M3 3l18 18"/></svg>
+	</button>';
 }
 
 // Validate the current password and update only the account named by the session.
@@ -98,21 +103,21 @@ unset($_SESSION["admin_password_flash"]);
 	<meta charset="UTF-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
 	<title>Change Admin Password - EasyOrder</title>
-	<link rel="stylesheet" href="public.css">
-	<link rel="stylesheet" href="admin.css">
-	<script src="public.js?v=20261028-consolidated1" defer></script>
+	<link rel="stylesheet" href="public.css?v=<?php echo filemtime(__DIR__."/public.css"); ?>">
+	<link rel="stylesheet" href="admin.css?v=<?php echo filemtime(__DIR__."/admin.css"); ?>">
+	<script src="public.js?v=<?php echo filemtime(__DIR__."/public.js"); ?>" defer></script>
+	<script src="admin.js?v=<?php echo filemtime(__DIR__."/admin.js"); ?>" defer></script>
 </head>
 <body class="admin-body">
 <?php easyorder_admin_shell_start("admin_change_password.php"); ?>
 
-	<!-- Password page heading keeps this sensitive action separate from profile details. -->
+	<div class="admin-password-layout">
+	<a class="admin-password-back" href="admin_profile.php"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m14 6-6 6 6 6"/></svg>Back to Profile</a>
+	<!-- Keep the heading, feedback and form within the same centered column. -->
 	<section class="admin-page-heading">
 		<div>
-			<p class="admin-eyebrow">MY ADMIN ACCOUNT</p>
 			<h1>Change Password</h1>
-			<p>Confirm your current password before setting a new administrator password.</p>
 		</div>
-		<a class="admin-secondary-link" href="admin_profile.php">Back to Profile</a>
 	</section>
 
 	<?php if($password_success!==""): ?>
@@ -126,7 +131,6 @@ unset($_SESSION["admin_password_flash"]);
 	<section class="admin-account-panel admin-password-panel">
 		<header class="admin-section-heading">
 			<div>
-				<p class="admin-eyebrow">SECURITY</p>
 				<h2>Update your password</h2>
 			</div>
 		</header>
@@ -135,23 +139,32 @@ unset($_SESSION["admin_password_flash"]);
 			<input type="hidden" name="csrf_token" value="<?php echo admin_password_html($password_csrf); ?>">
 
 			<div class="admin-password-fields">
-				<label class="admin-form-field">
-					<span>Current password</span>
-					<input type="password" name="current_password" autocomplete="current-password" required>
+				<div class="admin-form-field">
+					<label for="admin_current_password">Current password</label>
+					<div class="admin-password-input">
+						<input type="password" id="admin_current_password" name="current_password" autocomplete="current-password" required>
+						<?php admin_password_toggle("admin_current_password"); ?>
+					</div>
 					<?php if(isset($password_errors["current"])): ?><small class="admin-field-error"><?php echo admin_password_html($password_errors["current"]); ?></small><?php endif; ?>
-				</label>
-				<label class="admin-form-field">
-					<span>New password</span>
-					<input type="password" id="admin_new_password" name="new_password" autocomplete="new-password" minlength="8" maxlength="50" data-password-strength="admin-change-password-strength" required>
+				</div>
+				<div class="admin-form-field">
+					<label for="admin_new_password">New password</label>
+					<div class="admin-password-input">
+						<input type="password" id="admin_new_password" name="new_password" autocomplete="new-password" minlength="8" maxlength="50" data-password-strength="admin-change-password-strength" aria-describedby="admin-change-password-strength" required>
+						<?php admin_password_toggle("admin_new_password"); ?>
+					</div>
 					<small id="admin-change-password-strength" class="password-feedback" data-state="empty" aria-live="polite">Use 8 or more characters.</small>
 					<?php if(isset($password_errors["new"])): ?><small class="admin-field-error"><?php echo admin_password_html($password_errors["new"]); ?></small><?php endif; ?>
-				</label>
-				<label class="admin-form-field">
-					<span>Confirm new password</span>
-					<input type="password" id="admin_confirm_password" name="confirm_password" autocomplete="new-password" minlength="8" maxlength="50" data-password-confirm="admin_new_password" data-password-match="admin-change-password-match" required>
+				</div>
+				<div class="admin-form-field">
+					<label for="admin_confirm_password">Confirm new password</label>
+					<div class="admin-password-input">
+						<input type="password" id="admin_confirm_password" name="confirm_password" autocomplete="new-password" minlength="8" maxlength="50" data-password-confirm="admin_new_password" data-password-match="admin-change-password-match" aria-describedby="admin-change-password-match" required>
+						<?php admin_password_toggle("admin_confirm_password"); ?>
+					</div>
 					<small id="admin-change-password-match" class="password-feedback" data-state="empty" aria-live="polite">Enter the same password again.</small>
 					<?php if(isset($password_errors["confirm"])): ?><small class="admin-field-error"><?php echo admin_password_html($password_errors["confirm"]); ?></small><?php endif; ?>
-				</label>
+				</div>
 			</div>
 
 			<div class="admin-account-form-actions">
@@ -160,6 +173,7 @@ unset($_SESSION["admin_password_flash"]);
 			</div>
 		</form>
 	</section>
+	</div>
 
 <?php easyorder_admin_shell_end(); ?>
 </body>

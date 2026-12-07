@@ -1,15 +1,11 @@
 <?php
 
-// Only the signed-in administrator can view or update this account page.
-session_start();
-if(!isset($_SESSION["admin_id"]))
-{
-	header("Location: admin_login.php");
-	exit();
-}
-
-include("dataconnection.php");
+// Authenticate the current database identity before any page query or action.
+require_once(__DIR__."/admin_auth.php");
+$admin_identity = easyorder_admin_require_login(true);
+easyorder_admin_require_permission("profile");
 require_once("admin_shell.php");
+require_once(__DIR__."/account_form_helpers.php");
 
 $current_admin_id = (string)$_SESSION["admin_id"];
 
@@ -49,7 +45,7 @@ if($_SERVER["REQUEST_METHOD"]==="POST")
 
 	$admin_name = trim((string)($_POST["staff_name"] ?? ""));
 	$admin_email = trim((string)($_POST["staff_email"] ?? ""));
-	$admin_phone = trim((string)($_POST["staff_phone"] ?? ""));
+	$admin_phone = easyorder_account_phone((string)($_POST["phone_country"] ?? ""),(string)($_POST["staff_phone"] ?? ""));
 
 	if(strlen($admin_name)<2 || strlen($admin_name)>100)
 	{
@@ -59,9 +55,9 @@ if($_SERVER["REQUEST_METHOD"]==="POST")
 	{
 		admin_profile_redirect("error","Enter a valid email address.");
 	}
-	if(preg_match("/^\d{9,15}$/",$admin_phone)!==1)
+	if($admin_phone==="")
 	{
-		admin_profile_redirect("error","Enter a phone number containing 9 to 15 digits.");
+		admin_profile_redirect("error","Select a country and enter a valid phone number.");
 	}
 
 	// Check the whole staff table because the unique email index also includes deleted accounts.
@@ -103,7 +99,7 @@ if(!$admin_profile)
 	header("Location: admin_login.php");
 	exit();
 }
-$display_staff_role = $admin_profile["staff_role"]==="Manager" ? "Super Admin" : $admin_profile["staff_role"];
+$display_staff_role = $admin_profile["staff_role"];
 
 $profile_flash = $_SESSION["admin_profile_flash"] ?? null;
 unset($_SESSION["admin_profile_flash"]);
@@ -115,20 +111,19 @@ unset($_SESSION["admin_profile_flash"]);
 	<meta charset="UTF-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
 	<title>My Admin Profile - EasyOrder</title>
-	<link rel="stylesheet" href="public.css">
-	<link rel="stylesheet" href="admin.css">
+	<link rel="stylesheet" href="public.css?v=<?php echo filemtime(__DIR__."/public.css"); ?>">
+	<link rel="stylesheet" href="admin.css?v=<?php echo filemtime(__DIR__."/admin.css"); ?>">
+<script src="public.js?v=<?php echo filemtime(__DIR__."/public.js"); ?>" defer></script>
 </head>
 <body class="admin-body">
 <?php easyorder_admin_shell_start("admin_profile.php"); ?>
 
-	<!-- Account heading explains that this page is limited to the current administrator. -->
+	<div class="admin-profile-layout">
+	<!-- Profile details belong to the currently signed-in administrator. -->
 	<section class="admin-page-heading">
 		<div>
-			<p class="admin-eyebrow">MY ADMIN ACCOUNT</p>
 			<h1>Profile</h1>
-			<p>Review your assigned role and keep your own contact information up to date.</p>
 		</div>
-		<a class="admin-primary-link" href="admin_change_password.php">Change Password</a>
 	</section>
 
 	<?php if($profile_flash): ?>
@@ -144,7 +139,7 @@ unset($_SESSION["admin_profile_flash"]);
 				<p class="admin-eyebrow">PROFILE DETAILS</p>
 				<h2><?php echo admin_profile_html($admin_profile["staff_name"]); ?></h2>
 			</div>
-			<span class="admin-status-badge status-info"><?php echo admin_profile_html($display_staff_role); ?></span>
+			<a class="admin-primary-link admin-account-security-link" href="admin_change_password.php">Change Password</a>
 		</header>
 
 		<form class="admin-account-form" method="post" action="admin_profile.php">
@@ -170,10 +165,10 @@ unset($_SESSION["admin_profile_flash"]);
 					<span>Email address</span>
 					<input type="email" name="staff_email" maxlength="100" value="<?php echo admin_profile_html($admin_profile["staff_email"]); ?>" required>
 				</label>
-				<label class="admin-form-field">
-					<span>Phone number</span>
-					<input type="text" name="staff_phone" inputmode="numeric" pattern="[0-9]{9,15}" minlength="9" maxlength="15" value="<?php echo admin_profile_html($admin_profile["staff_phone"]); ?>" required>
-				</label>
+				<div class="admin-form-field">
+                    <label for="staff_phone">Phone number</label>
+                    <?php easyorder_render_phone_control("staff_phone","staff_phone","phone_country",easyorder_account_phone_parts($admin_profile["staff_phone"])); ?>
+                </div>
 			</div>
 
 			<div class="admin-account-form-actions">
@@ -183,6 +178,7 @@ unset($_SESSION["admin_profile_flash"]);
 		</form>
 	</section>
 
+	</div>
 <?php easyorder_admin_shell_end(); ?>
 </body>
 </html>
