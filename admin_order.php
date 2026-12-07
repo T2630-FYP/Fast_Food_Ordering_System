@@ -1,15 +1,11 @@
 <?php
 
-// Block this page if the administrator is not logged in.
-session_start();
-if(!isset($_SESSION["admin_id"]))
-{
-	header("location:admin_login.php");
-	exit();
-}
-
-include("dataconnection.php");
+// Authenticate the current database identity before any page query or action.
+require_once(__DIR__."/admin_auth.php");
+$admin_identity = easyorder_admin_require_login(true);
+easyorder_admin_require_permission("orders");
 require_once("admin_shell.php");
+require_once(__DIR__."/order_workflow.php");
 
 // Create one session token for every state-changing order action.
 if(empty($_SESSION["admin_order_csrf"]))
@@ -35,15 +31,15 @@ function admin_order_datetime($value)
 function admin_order_status_class($status)
 {
 	$normalised = strtolower(trim((string)$status));
-	if(in_array($normalised,array("paid","delivered","completed","picked up"),true))
+	if(in_array($normalised,array("paid","completed"),true))
 	{
 		return "status-success";
 	}
-	if(in_array($normalised,array("cancelled","failed","declined"),true))
+	if(in_array($normalised,array("cancelled"),true))
 	{
 		return "status-danger";
 	}
-	if(in_array($normalised,array("preparing","ready for pickup","out for delivery","processing"),true))
+	if(in_array($normalised,array("preparing","ready for pickup","out for delivery"),true))
 	{
 		return "status-info";
 	}
@@ -81,7 +77,7 @@ if($_SERVER["REQUEST_METHOD"]==="POST")
 		mysqli_begin_transaction($connect);
 		try
 		{
-			$order_stmt = mysqli_prepare($connect,"SELECT order_total,order_payment,order_payment_status FROM orders WHERE order_id=? AND order_isDelete=0 FOR UPDATE");
+			$order_stmt = mysqli_prepare($connect,"SELECT order_total,payment_method,payment_status,order_status FROM orders WHERE order_id=? AND order_isDelete=0 FOR UPDATE");
 			if(!$order_stmt)
 			{
 				throw new Exception("The order could not be locked.");
@@ -100,15 +96,15 @@ if($_SERVER["REQUEST_METHOD"]==="POST")
 				throw new Exception("The selected order is unavailable.");
 			}
 
-			$current_payment_status = strtolower(trim((string)$locked_order["order_payment_status"]));
+			$current_payment_status = strtolower(trim((string)$locked_order["payment_status"]));
 			if($current_payment_status==="paid")
 			{
 				mysqli_rollback($connect);
 				admin_order_redirect("info","Payment for Order #".$order_id." is already confirmed.","admin_order_details.php?order_id=".$order_id);
 			}
-			if(!in_array($current_payment_status,array("pending","unpaid"),true))
+			if(!easyorder_can_confirm_cash($locked_order))
 			{
-				throw new Exception("Only pending or unpaid orders can be confirmed.");
+				throw new Exception("Only pending Cash payments can be confirmed.");
 			}
 
 			$payment_stmt = mysqli_prepare($connect,"SELECT payment_id,payment_status FROM payments WHERE payment_order=? FOR UPDATE");
@@ -125,7 +121,9 @@ if($_SERVER["REQUEST_METHOD"]==="POST")
 			$payment_row = mysqli_fetch_assoc($payment_result) ?: null;
 			mysqli_stmt_close($payment_stmt);
 
-			$payment_method = (string)$locked_order["order_payment"];
+			if($payment_row && $payment_row["payment_status"]!=="Pending") throw new Exception("The payment records need review before confirmation.");
+
+			$payment_method = (string)$locked_order["payment_method"];
 			$payment_amount = (float)$locked_order["order_total"];
 			$payment_reference = "EOA-".date("YmdHis")."-".str_pad((string)$order_id,6,"0",STR_PAD_LEFT)."-".strtoupper(bin2hex(random_bytes(2)));
 
@@ -154,7 +152,7 @@ if($_SERVER["REQUEST_METHOD"]==="POST")
 			}
 			mysqli_stmt_close($save_stmt);
 
-			$status_stmt = mysqli_prepare($connect,"UPDATE orders SET order_payment_status='Paid' WHERE order_id=? AND order_isDelete=0");
+			$status_stmt = mysqli_prepare($connect,"UPDATE orders SET payment_status='Paid' WHERE order_id=? AND order_isDelete=0");
 			if(!$status_stmt)
 			{
 				throw new Exception("The order payment status could not be prepared.");
@@ -179,81 +177,27 @@ if($_SERVER["REQUEST_METHOD"]==="POST")
 	if($action==="update_status")
 	{
 		$new_status = (string)($_POST["order_status"] ?? "");
-		$allowed_statuses = array("Preparing","Ready for Pickup","Picked Up","Out for Delivery","Delivered","Completed");
-		if(!in_array($new_status,$allowed_statuses,true))
-		{
-			admin_order_redirect("error","Please select a valid order status.","admin_order_details.php?order_id=".$order_id);
-		}
+        if(!in_array($new_status,array("Ready for Pickup","Out for Delivery","Completed"),true))
+            admin_order_redirect("error","Please select a valid manual order status.","admin_order_details.php?order_id=".$order_id);
+        mysqli_begin_transaction($connect);
+        try
+        {
+            $locked=easyorder_order_query($connect,"SELECT payment_method,payment_status,order_delivery,order_status FROM orders WHERE order_id=? AND order_isDelete=0 FOR UPDATE","i",array($order_id));
+            $current=$locked["rows"][0] ?? null;
+            if(!in_array($new_status,easyorder_order_next_statuses($current),true))
+                throw new Exception("This status change is not allowed for the order type or current state.");
+            $changed=easyorder_order_query($connect,"UPDATE orders SET order_status=? WHERE order_id=? AND order_isDelete=0 AND order_status=?","sis",array($new_status,$order_id,$current["order_status"]));
+            if($changed["affected"]!==1) throw new Exception("The order changed. Refresh its details and try again.");
+            mysqli_commit($connect);
+            admin_order_redirect("success","Order #".$order_id." status has been updated.","admin_order_details.php?order_id=".$order_id);
+        }
+        catch(Throwable $error)
+        {
+            mysqli_rollback($connect);
+            admin_order_redirect("error",$error->getMessage(),"admin_order_details.php?order_id=".$order_id);
+        }
+    }
 
-		$status_stmt = mysqli_prepare($connect,"UPDATE orders SET order_status=? WHERE order_id=? AND order_isDelete=0");
-		if(!$status_stmt)
-		{
-			admin_order_redirect("error","The order status could not be prepared.","admin_order_details.php?order_id=".$order_id);
-		}
-		mysqli_stmt_bind_param($status_stmt,"si",$new_status,$order_id);
-		$updated = mysqli_stmt_execute($status_stmt);
-		mysqli_stmt_close($status_stmt);
-		admin_order_redirect($updated ? "success" : "error",$updated ? "Order #".$order_id." status has been updated." : "The order status could not be updated.","admin_order_details.php?order_id=".$order_id);
-	}
-
-	if($action==="delete_order")
-	{
-		// Preserve the previous soft-delete behaviour while preventing repeated point deductions.
-		mysqli_begin_transaction($connect);
-		try
-		{
-			$order_stmt = mysqli_prepare($connect,"SELECT order_customer,order_points_earned FROM orders WHERE order_id=? AND order_isDelete=0 FOR UPDATE");
-			if(!$order_stmt)
-			{
-				throw new Exception("The order could not be prepared.");
-			}
-			mysqli_stmt_bind_param($order_stmt,"i",$order_id);
-			if(!mysqli_stmt_execute($order_stmt))
-			{
-				throw new Exception("The order could not be loaded.");
-			}
-			$order_result = mysqli_stmt_get_result($order_stmt);
-			$order_row = mysqli_fetch_assoc($order_result) ?: null;
-			mysqli_stmt_close($order_stmt);
-			if(!$order_row)
-			{
-				throw new Exception("The selected order is unavailable.");
-			}
-
-			$customer_id = (int)$order_row["order_customer"];
-			$earned_points = (int)$order_row["order_points_earned"];
-			$points_stmt = mysqli_prepare($connect,"UPDATE customer SET customer_points=GREATEST(0,customer_points-?) WHERE customer_id=?");
-			if(!$points_stmt)
-			{
-				throw new Exception("The customer points could not be prepared.");
-			}
-			mysqli_stmt_bind_param($points_stmt,"ii",$earned_points,$customer_id);
-			if(!mysqli_stmt_execute($points_stmt))
-			{
-				throw new Exception("The customer points could not be adjusted.");
-			}
-			mysqli_stmt_close($points_stmt);
-
-			$delete_stmt = mysqli_prepare($connect,"UPDATE orders SET order_isDelete=1 WHERE order_id=? AND order_isDelete=0");
-			if(!$delete_stmt)
-			{
-				throw new Exception("The order removal could not be prepared.");
-			}
-			mysqli_stmt_bind_param($delete_stmt,"i",$order_id);
-			if(!mysqli_stmt_execute($delete_stmt))
-			{
-				throw new Exception("The order could not be removed.");
-			}
-			mysqli_stmt_close($delete_stmt);
-			mysqli_commit($connect);
-			admin_order_redirect("success","Order #".$order_id." has been removed.");
-		}
-		catch(Throwable $error)
-		{
-			mysqli_rollback($connect);
-			admin_order_redirect("error","The order could not be removed. ".$error->getMessage(),"admin_order_details.php?order_id=".$order_id);
-		}
-	}
 
 	admin_order_redirect("error","The requested order action is not supported.");
 }
@@ -263,8 +207,8 @@ unset($_SESSION["admin_order_flash"]);
 
 // Validate list filters against known values before binding them to the query.
 $search = trim((string)($_GET["search"] ?? ""));
-$payment_status_options = array("Paid","Pending","Unpaid","Failed");
-$order_status_options = array("Preparing","Ready for Pickup","Picked Up","Out for Delivery","Delivered","Completed","Cancelled");
+$payment_status_options = easyorder_payment_statuses();
+$order_status_options = easyorder_order_statuses();
 $delivery_options = array("Yes","No");
 
 $payment_filter = (string)($_GET["payment_status"] ?? "");
@@ -276,13 +220,13 @@ $delivery_filter = in_array($delivery_filter,$delivery_options,true) ? $delivery
 $search_like = "%".$search."%";
 
 // One prepared query supports search and filters without assembling raw SQL input.
-$list_sql = "SELECT o.order_id,o.order_date,o.order_total,o.order_payment,o.order_payment_status,o.order_delivery,o.order_status,"
-	."m.customer_name,m.customer_email,COALESCE(p.payment_status,o.order_payment_status) AS display_payment_status "
+$list_sql = "SELECT o.order_id,o.order_date,o.order_total,o.payment_method,o.payment_status,o.order_delivery,o.order_status,"
+	."m.customer_name,m.customer_email,COALESCE(p.payment_status,o.payment_status) AS display_payment_status "
 	."FROM orders o INNER JOIN customer m ON m.customer_id=o.order_customer "
 	."LEFT JOIN payments p ON p.payment_order=o.order_id "
 	."WHERE o.order_isDelete=0 "
 	."AND (?='' OR CAST(o.order_id AS CHAR) LIKE ? OR m.customer_name LIKE ? OR m.customer_email LIKE ?) "
-	."AND (?='' OR LOWER(COALESCE(p.payment_status,o.order_payment_status))=LOWER(?)) "
+	."AND (?='' OR LOWER(COALESCE(p.payment_status,o.payment_status))=LOWER(?)) "
 	."AND (?='' OR LOWER(o.order_status)=LOWER(?)) "
 	."AND (?='' OR o.order_delivery=?) "
 	."ORDER BY o.order_date DESC,o.order_id DESC";
@@ -323,7 +267,7 @@ foreach($orders as $order)
 	{
 		$visible_paid++;
 	}
-	else if(in_array(strtolower((string)$order["display_payment_status"]),array("pending","unpaid"),true))
+	else if(in_array(strtolower((string)$order["display_payment_status"]),array("pending"),true))
 	{
 		$visible_attention++;
 	}
@@ -360,7 +304,6 @@ $order_pdf_url = "admin_export.php?".http_build_query($order_pdf_params);
 <!-- Page heading and context. -->
 <section class="admin-page-heading">
 	<div>
-		<p class="admin-eyebrow">ORDER OPERATIONS</p>
 		<h1>Manage Orders</h1>
 		<p>Search customer orders, review fulfilment and confirm outstanding payments.</p>
 		<p class="admin-print-context">Filters: Search <?php echo admin_order_html($search!=="" ? $search : "All"); ?> · Payment <?php echo admin_order_html($payment_filter!=="" ? $payment_filter : "All"); ?> · Order <?php echo admin_order_html($status_filter!=="" ? $status_filter : "All"); ?> · Fulfilment <?php echo admin_order_html($delivery_filter==="Yes" ? "Delivery" : ($delivery_filter==="No" ? "Pickup" : "All")); ?></p>
@@ -368,9 +311,7 @@ $order_pdf_url = "admin_export.php?".http_build_query($order_pdf_params);
 	<!-- Output actions preserve the current order filters. -->
 	<div class="admin-output-actions">
 		<a class="admin-secondary-button" href="<?php echo admin_order_html($order_export_url); ?>">Export CSV</a>
-		<a class="admin-secondary-button" href="<?php echo admin_order_html($order_pdf_url); ?>">Download PDF</a>
-		<button type="button" class="admin-secondary-button" onclick="window.print()">Print List</button>
-		<span class="admin-live-indicator"><i></i> Live database</span>
+		<a class="admin-secondary-button" href="<?php echo admin_order_html($order_pdf_url); ?>">Export PDF</a>
 	</div>
 </section>
 
@@ -419,10 +360,10 @@ $order_pdf_url = "admin_export.php?".http_build_query($order_pdf_params);
 
 <!-- Summaries recalculate from the visible filtered result. -->
 <section class="admin-order-summary-grid" aria-label="Filtered order summary">
-	<article><span>OR</span><div><strong><?php echo count($orders); ?></strong><small>Orders shown</small></div></article>
-	<article><span>PD</span><div><strong><?php echo $visible_paid; ?></strong><small>Paid orders</small></div></article>
-	<article class="attention"><span>!</span><div><strong><?php echo $visible_attention; ?></strong><small>Awaiting payment</small></div></article>
-	<article><span>RM</span><div><strong>RM <?php echo number_format($visible_value,2); ?></strong><small>Displayed order value</small></div></article>
+	<article><span aria-hidden="true"><?php echo easyorder_admin_icon("orders"); ?></span><div><strong><?php echo count($orders); ?></strong><small>Orders shown</small></div></article>
+	<article><span aria-hidden="true"><?php echo easyorder_admin_icon("paid"); ?></span><div><strong><?php echo $visible_paid; ?></strong><small>Paid orders</small></div></article>
+	<article><span aria-hidden="true"><?php echo easyorder_admin_icon("pending"); ?></span><div><strong><?php echo $visible_attention; ?></strong><small>Awaiting payment</small></div></article>
+	<article><span aria-hidden="true"><?php echo easyorder_admin_icon("revenue"); ?></span><div><strong>RM <?php echo number_format($visible_value,2); ?></strong><small>Displayed order value</small></div></article>
 </section>
 
 <!-- Desktop order results table. -->
@@ -439,11 +380,11 @@ $order_pdf_url = "admin_export.php?".http_build_query($order_pdf_params);
 	<?php } else { ?>
 		<div class="admin-table-wrap admin-order-table-wrap">
 			<table class="admin-order-table">
-				<thead><tr><th>Order</th><th>Customer</th><th>Date &amp; Time</th><th>Fulfilment</th><th>Total</th><th>Payment</th><th>Order Status</th><th class="admin-print-hide">Actions</th></tr></thead>
+				<thead><tr><th>Order</th><th>Customer</th><th>Date &amp; Time</th><th>Fulfilment</th><th>Total</th><th>Payment Status</th><th>Order Status</th><th class="admin-print-hide">Actions</th></tr></thead>
 				<tbody>
 				<?php foreach($orders as $order) { ?>
 					<tr>
-						<td><a class="admin-order-number" href="admin_order_details.php?order_id=<?php echo (int)$order["order_id"]; ?>">#<?php echo (int)$order["order_id"]; ?></a><small><?php echo admin_order_html($order["order_payment"]); ?></small></td>
+						<td><a class="admin-order-number" href="admin_order_details.php?order_id=<?php echo (int)$order["order_id"]; ?>">#<?php echo (int)$order["order_id"]; ?></a><small><?php echo admin_order_html($order["payment_method"]); ?></small></td>
 						<td><strong><?php echo admin_order_html($order["customer_name"]); ?></strong><small><?php echo admin_order_html($order["customer_email"]); ?></small></td>
 						<td><?php echo admin_order_html(admin_order_datetime($order["order_date"])); ?></td>
 						<td><?php echo $order["order_delivery"]==="Yes" ? "Delivery" : "Pickup"; ?></td>
@@ -453,7 +394,7 @@ $order_pdf_url = "admin_export.php?".http_build_query($order_pdf_params);
 						<td class="admin-print-hide">
 							<div class="admin-order-row-actions">
 								<a href="admin_order_details.php?order_id=<?php echo (int)$order["order_id"]; ?>">View Details</a>
-								<?php if(in_array(strtolower((string)$order["display_payment_status"]),array("pending","unpaid"),true)) { ?>
+								<?php if(easyorder_can_confirm_cash($order)) { ?>
 								<form method="post" action="admin_order.php" onsubmit="return confirm('Confirm payment for Order #<?php echo (int)$order["order_id"]; ?>?')">
 									<input type="hidden" name="csrf_token" value="<?php echo admin_order_html($csrf_token); ?>">
 									<input type="hidden" name="action" value="confirm_payment">

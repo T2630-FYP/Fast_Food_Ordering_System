@@ -2,7 +2,7 @@
 
 // Start the administrator login flow before any HTML is sent to the browser.
 session_start();
-include("dataconnection.php");
+require_once(__DIR__."/admin_auth.php");
 require_once(__DIR__."/customer_navigation.php");
 
 $login_email = isset($_POST["admin_email"]) && is_string($_POST["admin_email"])
@@ -12,6 +12,7 @@ $login_error = "";
 // Look up one active account by email; retain Staff ID as its session identity.
 if($_SERVER["REQUEST_METHOD"]==="POST" && isset($_POST["adminloginbtn"]))
 {
+	easyorder_admin_forget_identity();
 	$submitted_password = isset($_POST["admin_password"]) && is_string($_POST["admin_password"])
 		? $_POST["admin_password"] : "";
 	if($login_email==="" || $submitted_password==="")
@@ -38,7 +39,7 @@ if($_SERVER["REQUEST_METHOD"]==="POST" && isset($_POST["adminloginbtn"]))
 			$staff_account = null;
 		}
 
-		if($staff_account && easyorder_password_verify($submitted_password,$staff_account["staff_password"]))
+		if($staff_account && easyorder_password_verify($submitted_password,$staff_account["staff_password"]) && easyorder_admin_valid_role($staff_account["staff_role"]))
 		{
 			// Rotate the session identifier after authentication and store only display identity data.
 			session_regenerate_id(true);
@@ -47,6 +48,10 @@ if($_SERVER["REQUEST_METHOD"]==="POST" && isset($_POST["adminloginbtn"]))
 			$_SESSION["admin_role"] = $staff_account["staff_role"];
 			header("Location: admin_dashboard.php");
 			exit();
+		}
+		if($staff_account && !easyorder_admin_valid_role($staff_account["staff_role"]))
+		{
+			error_log("EasyOrder login rejected unsupported role for staff_id=".preg_replace('/[^A-Za-z0-9_-]/','',(string)$staff_account["staff_id"]));
 		}
 		$login_error = "Invalid email or password. Please try again.";
 	}
@@ -62,47 +67,9 @@ if($_SERVER["REQUEST_METHOD"]==="POST" && isset($_POST["adminloginbtn"]))
 <link rel="icon" type="image/jpeg" href="image/logo.jpg">
 <title>Admin Login</title>
 <link rel="stylesheet" href="public.css?v=20261103-admin-login-shell1">
+<link rel="stylesheet" href="admin.css?v=20261103-admin-login-feedback1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@600&amp;display=swap">
-
-<style>
-#login-box
-{width:420px;
-margin:auto;}
-
-#login-box fieldset
-{background-color:#FFFFFF;
-border:2px solid #2B2B2B;
-border-radius:8px;
-box-shadow:2px 2px 5px #CCCCCC;
-padding:20px 25px 25px 25px;}
-
-#login-box legend
-{color:#2B2B2B;
-font-family:"Arial Narrow";
-font-weight:bold;
-font-size:16pt;
-padding:0px 10px 0px 10px;}
-
-#login-box label
-{display:block;
-color:#2B2B2B;
-font-weight:bold;
-font-size:0.9em;
-margin-top:12px;
-margin-bottom:5px;}
-
-#login-box input[type="email"],
-#login-box input[type="password"]
-{width:95%;
-border:1px solid #CCCCCC;
-border-radius:4px;
-padding:8px 10px 8px 10px;}
-
-#login-box span.error
-{color:#C8102E;
-font-weight:bold;
-font-size:0.75em;}
-</style>
+<script src="admin.js?v=20261103-admin-login-feedback1" defer></script>
 
 <script>
 function admin_login_check()//Validate admin login form
@@ -150,43 +117,66 @@ function admin_login_check()//Validate admin login form
 
 <?php easyorder_render_customer_header(); ?>
 
-<div id="navbar" class="customer-site-navbar"><!--Shared public navigation bar-->
-<?php easyorder_render_customer_navigation_links(false); ?>
+<main id="main" class="admin-login-page eo-auth-page" aria-labelledby="admin-login-title">
+    <div class="eo-auth-frame">
+        <aside class="eo-auth-showcase" aria-label="EasyOrder burger, fries, fried chicken and cola">
+            <img class="eo-auth-photo" src="image/login.jpg?v=20261024-auth1" alt="Burger, fries, fried chicken and cola">
+            <h2 class="eo-auth-showcase-heading">Ready to serve?<br><em>We&rsquo;ve got this.</em></h2>
+        </aside>
+
+        <section class="admin-login-form-panel eo-auth-form-panel" aria-labelledby="admin-login-title">
+            <div class="admin-login-form-content">
+                <h1 id="admin-login-title">Administrator Login</h1>
+                <p class="admin-login-description">Sign in to access your EasyOrder staff dashboard.</p>
+
+                <?php if($login_error!==""): ?>
+                <p class="form-message form-message-error admin-login-feedback" role="alert"><?php echo htmlspecialchars($login_error,ENT_QUOTES,'UTF-8'); ?></p>
+                <?php endif; ?>
+
+                <form class="admin-login-form" name="adminloginfrm" method="post" action="" onsubmit="return admin_login_check()" data-admin-login-form>
+                    <div class="admin-login-field">
+                        <label for="admin_email">Email address</label>
+                        <div class="admin-login-input-wrap">
+                            <span class="admin-login-input-icon" aria-hidden="true">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/></svg>
+                            </span>
+                            <input type="email" id="admin_email" name="admin_email" value="<?php echo htmlspecialchars($login_email,ENT_QUOTES,'UTF-8'); ?>" placeholder="Enter your email address" maxlength="100" autocomplete="username" aria-describedby="err_email" required>
+                        </div>
+                        <span class="admin-login-field-error" id="err_email" aria-live="polite"></span>
+                    </div>
+
+                    <div class="admin-login-field">
+                        <label for="admin_password">Password</label>
+                        <div class="admin-login-input-wrap">
+                            <span class="admin-login-input-icon" aria-hidden="true">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+                            </span>
+                            <input type="password" id="admin_password" name="admin_password" placeholder="Enter your password" autocomplete="current-password" aria-describedby="err_password" required>
+                            <button class="admin-login-password-toggle" type="button" id="admin-password-toggle" aria-controls="admin_password" aria-label="Show password" aria-pressed="false" hidden>
+                                <svg class="admin-login-eye-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M2 12s3.7-7 10-7 10 7 10 7-3.7 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+                                <svg class="admin-login-eye-closed" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                                    <defs><mask id="admin-login-eye-slash-gap" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24"><rect width="24" height="24" fill="white" stroke="none"/><path d="M3 3l18 18" stroke="black" stroke-width="4.6"/></mask></defs>
+                                    <g mask="url(#admin-login-eye-slash-gap)"><path d="M2 12s3.7-7 10-7 10 7 10 7-3.7 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></g><path d="M3 3l18 18"/>
+                                </svg>
+                            </button>
+                        </div>
+                        <span class="admin-login-field-error" id="err_password" aria-live="polite"></span>
+                    </div>
+
+                    <button class="admin-login-submit" type="submit" name="adminloginbtn" value="1">Sign in<span aria-hidden="true">&rarr;</span></button>
+                </form>
+            </div>
+        </section>
+    </div>
+</main>
+
+<footer class="home-footer">
+<div class="home-footer-container">
+<div class="home-footer-bottom">
+<p style="text-align:center;">&copy; 2026 EasyOrder. All rights reserved.</p>
 </div>
-
-<div id="main"><!--Main content section-->
-
-<h2 class="section-title">Administrator Login</h2>
-<p class="intro">This page is for EasyOrder staff only. Please login with your email address and password to manage the system.</p>
-
-<div id="login-box"><!--Form section for user input-->
-<form name="adminloginfrm" method="post" action="" onsubmit="return admin_login_check()">
-<fieldset>
-<legend>Admin Login</legend>
-
-<label for="admin_email">Email</label>
-<input type="email" id="admin_email" name="admin_email" value="<?php echo htmlspecialchars($login_email,ENT_QUOTES,'UTF-8'); ?>" placeholder="Your registered email address" maxlength="100" autocomplete="username" required>
-<span class="error" id="err_email"></span>
-
-<label for="admin_password">Password</label>
-<input type="password" id="admin_password" name="admin_password" placeholder="Your password" autocomplete="current-password" required>
-<span class="error" id="err_password"></span>
-
-<?php if($login_error!==""): ?>
-<p class="msg" role="alert"><?php echo htmlspecialchars($login_error,ENT_QUOTES,'UTF-8'); ?></p>
-<?php endif; ?>
-
-<p style="text-align:center; margin-top:18px;">
-<input type="submit" name="adminloginbtn" value="Login">
-</p>
-
-</fieldset>
-</form>
 </div>
-
-</div>
-
-<?php easyorder_render_customer_footer(false); ?>
+</footer>
 
 </body>
 

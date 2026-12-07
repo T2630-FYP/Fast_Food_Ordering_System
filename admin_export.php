@@ -1,14 +1,9 @@
 <?php
 
-// Allow CSV and PDF downloads only for an active administrator session.
-session_start();
-if(!isset($_SESSION["admin_id"]))
-{
-	header("Location: admin_login.php");
-	exit();
-}
-
-include("dataconnection.php");
+// Authenticate the current database identity before any page query or action.
+require_once(__DIR__."/admin_auth.php");
+require_once(__DIR__."/order_workflow.php");
+$admin_identity = easyorder_admin_require_login(true);
 require_once("order_pricing_helpers.php");
 
 // Reuse the checkout rate so exported SST never drifts from saved order pricing.
@@ -67,20 +62,16 @@ if(!$connect)
 mysqli_set_charset($connect,"utf8mb4");
 
 $dataset = strtolower(trim((string)($_GET["type"] ?? "")));
-if(!in_array($dataset,array("customers","products","orders","staff"),true))
+if(!in_array($dataset,array("customers","products","categories","orders","staff"),true))
 {
 	admin_export_fail(400,"Select a supported export type.");
 }
+easyorder_admin_require_permission("export.".$dataset);
 $format = strtolower(trim((string)($_GET["format"] ?? "csv")));
 if(!in_array($format,array("csv","pdf"),true))
 {
 	admin_export_fail(400,"Select a supported export format.");
 }
-if($format==="pdf" && $dataset==="staff")
-{
-	admin_export_fail(400,"Staff PDF output is not available in this module.");
-}
-
 $headers = array();
 $rows = array();
 $filename = "";
@@ -95,6 +86,8 @@ if($dataset==="customers")
 	$customer_states = array("Johor","Kedah","Kelantan","Melaka","Negeri Sembilan","Pahang","Perak","Perlis","Pulau Pinang","Sabah","Sarawak","Selangor","Terengganu","Kuala Lumpur","Labuan","Putrajaya");
 	$search = trim((string)($_GET["search"] ?? ""));
 	$state_filter = trim((string)($_GET["state"] ?? ""));
+	$status_filter = trim((string)($_GET["status"] ?? ""));
+	if(!in_array($status_filter,array("","Active","Inactive"),true)) $status_filter = "";
 	if($state_filter!=="" && !in_array($state_filter,$customer_states,true))
 	{
 		$state_filter = "";
@@ -103,17 +96,17 @@ if($dataset==="customers")
 
 	// Match the Customer page search and state filter without exporting passwords.
 	$stmt = mysqli_prepare($connect,
-		"SELECT customer_id,customer_name,customer_email,customer_phone,customer_state,customer_joindate
+		"SELECT customer_id,customer_name,customer_email,customer_phone,customer_state,customer_joindate,customer_isDelete
 		 FROM customer
-		 WHERE customer_isDelete=0
-		 AND (?='' OR CAST(customer_id AS CHAR) LIKE ? OR customer_name LIKE ? OR customer_email LIKE ? OR customer_phone LIKE ?)
+		 WHERE (?='' OR CAST(customer_id AS CHAR) LIKE ? OR customer_name LIKE ? OR customer_email LIKE ? OR customer_phone LIKE ?)
 		 AND (?='' OR customer_state=?)
+		 AND (?='' OR customer_isDelete=CASE WHEN ?='Active' THEN 0 ELSE 1 END)
 		 ORDER BY customer_id DESC".$pdf_limit_sql);
 	if(!$stmt)
 	{
 		admin_export_fail(500,"The customer export could not be prepared.");
 	}
-	mysqli_stmt_bind_param($stmt,"sssssss",$search,$like_search,$like_search,$like_search,$like_search,$state_filter,$state_filter);
+	mysqli_stmt_bind_param($stmt,"sssssssss",$search,$like_search,$like_search,$like_search,$like_search,$state_filter,$state_filter,$status_filter,$status_filter);
 	if(!mysqli_stmt_execute($stmt))
 	{
 		mysqli_stmt_close($stmt);
@@ -122,18 +115,18 @@ if($dataset==="customers")
 	$result = mysqli_stmt_get_result($stmt);
 	while($row = mysqli_fetch_assoc($result))
 	{
-		$rows[] = array($row["customer_id"],$row["customer_name"],$row["customer_email"],$row["customer_phone"],$row["customer_state"],$row["customer_joindate"]);
+		$rows[] = array($row["customer_id"],$row["customer_name"],$row["customer_email"],$row["customer_phone"],$row["customer_state"],$row["customer_joindate"],(int)$row["customer_isDelete"]===0 ? "Active" : "Inactive");
 	}
 	if($format==="pdf" && count($rows)>$pdf_row_limit)
 	{
 		admin_export_fail(413,"Refine the Customer filters before downloading a PDF.");
 	}
 	mysqli_stmt_close($stmt);
-	$headers = array("Customer ID","Name","Email","Phone","State","Join Date");
+	$headers = array("Customer ID","Name","Email","Phone","State","Join Date","Status");
 	$filename = "easyorder-customers-".date("Ymd-His").".csv";
 	$pdf_title = "Customer List";
-	$pdf_subtitle = "Filters: Search ".($search!=="" ? $search : "All")." | State ".($state_filter!=="" ? $state_filter : "All states");
-	$pdf_weights = array(0.8,1.4,1.8,1.2,1.1,1.0);
+	$pdf_subtitle = "Filters: Search ".($search!=="" ? $search : "All")." | State ".($state_filter!=="" ? $state_filter : "All states")." | Status ".($status_filter!=="" ? $status_filter : "All");
+	$pdf_weights = array(0.8,1.4,1.8,1.2,1.1,1.0,0.8);
 }
 else if($dataset==="products")
 {
@@ -158,7 +151,7 @@ else if($dataset==="products")
 		 AND (?='' OR product_category=?)
 		 AND (?='' OR product_status=?)
 		 AND (?='' OR (?='in_stock' AND product_stock>0) OR (?='out_of_stock' AND product_stock<=0))
-		 ORDER BY product_name".$pdf_limit_sql);
+		 ORDER BY display_order,product_id".$pdf_limit_sql);
 	if(!$stmt)
 	{
 		admin_export_fail(500,"The product export could not be prepared.");
@@ -170,7 +163,8 @@ else if($dataset==="products")
 		admin_export_fail(500,"The product export could not be loaded.");
 	}
 	$result = mysqli_stmt_get_result($stmt);
-	while($row = mysqli_fetch_assoc($result))
+	$catalog_rows = mysqli_fetch_all($result,MYSQLI_ASSOC);
+	foreach($catalog_rows as $row)
 	{
 		$rows[] = array($row["product_id"],$row["product_name"],$row["product_desc"],$row["product_category"],number_format((float)$row["product_price"],2,".",""),$row["product_stock"],$row["product_status"],$row["product_image"]);
 	}
@@ -185,10 +179,50 @@ else if($dataset==="products")
 	$pdf_subtitle = "Filters: Search ".($search!=="" ? $search : "All")." | Category ".($category_filter!=="" ? $category_filter : "All")." | Status ".($status_filter!=="" ? $status_filter : "All")." | Stock ".($stock_filter!=="" ? str_replace("_"," ",$stock_filter) : "All");
 	$pdf_weights = array(0.8,1.4,2.4,1.1,0.9,0.7,1.0);
 }
+else if($dataset==="categories")
+{
+	$search = trim((string)($_GET["search"] ?? ""));
+	$status_filter = trim((string)($_GET["status"] ?? ""));
+	if(!in_array($status_filter,array("","Active","Inactive"),true)) $status_filter = "";
+	$like_search = "%".$search."%";
+
+	// Match the Category page, including categories with no linked products.
+	$stmt = mysqli_prepare($connect,
+		"SELECT c.category_id,c.category_name,c.category_status,COUNT(p.product_id) AS product_count
+		 FROM category c
+		 LEFT JOIN product p ON p.product_category=c.category_name
+		 WHERE (?='' OR c.category_id LIKE ? OR c.category_name LIKE ?)
+		 AND (?='' OR c.category_status=?)
+		 GROUP BY c.category_id,c.category_name,c.category_status,c.display_order
+		 ORDER BY c.display_order,c.category_id".$pdf_limit_sql);
+	if(!$stmt) admin_export_fail(500,"The category export could not be prepared.");
+	mysqli_stmt_bind_param($stmt,"sssss",$search,$like_search,$like_search,$status_filter,$status_filter);
+	if(!mysqli_stmt_execute($stmt))
+	{
+		mysqli_stmt_close($stmt);
+		admin_export_fail(500,"The category export could not be loaded.");
+	}
+	$result = mysqli_stmt_get_result($stmt);
+	$catalog_rows = mysqli_fetch_all($result,MYSQLI_ASSOC);
+	foreach($catalog_rows as $row)
+	{
+		$rows[] = array($row["category_id"],$row["category_name"],(int)$row["product_count"],$row["category_status"]);
+	}
+	mysqli_stmt_close($stmt);
+	if($format==="pdf" && count($rows)>$pdf_row_limit)
+	{
+		admin_export_fail(413,"Refine the Category filters before downloading a PDF.");
+	}
+	$headers = array("Category ID","Name","Products","Status");
+	$filename = "easyorder-categories-".date("Ymd-His").".csv";
+	$pdf_title = "Category List";
+	$pdf_subtitle = "Filters: Search ".($search!=="" ? $search : "All")." | Status ".($status_filter!=="" ? $status_filter : "All");
+	$pdf_weights = array(0.9,2.3,0.8,1.0);
+}
 else if($dataset==="orders")
 {
-	$payment_options = array("Paid","Pending","Unpaid","Failed");
-	$status_options = array("Preparing","Ready for Pickup","Picked Up","Out for Delivery","Delivered","Completed","Cancelled");
+	$payment_options = easyorder_payment_statuses();
+	$status_options = easyorder_order_statuses();
 	$delivery_options = array("Yes","No");
 	$search = trim((string)($_GET["search"] ?? ""));
 	$payment_filter = (string)($_GET["payment_status"] ?? "");
@@ -201,16 +235,16 @@ else if($dataset==="orders")
 
 	// Export the same active order rows and effective payment status as the list page.
 	$stmt = mysqli_prepare($connect,
-		"SELECT o.order_id,m.customer_name,m.customer_email,o.order_date,o.order_delivery,o.order_payment,
+		"SELECT o.order_id,m.customer_name,m.customer_email,o.order_date,o.order_delivery,o.payment_method,
 		        (SELECT ROUND(COALESCE(SUM(oi.item_subtotal),0)*".$sst_rate_sql.",2) FROM order_items oi WHERE oi.item_order=o.order_id) AS order_sst,
 		        o.order_total,
-		        COALESCE(p.payment_status,o.order_payment_status) AS display_payment_status,o.order_status
+		        COALESCE(p.payment_status,o.payment_status) AS display_payment_status,o.order_status
 		 FROM orders o
 		 INNER JOIN customer m ON m.customer_id=o.order_customer
 		 LEFT JOIN payments p ON p.payment_order=o.order_id
 		 WHERE o.order_isDelete=0
 		 AND (?='' OR CAST(o.order_id AS CHAR) LIKE ? OR m.customer_name LIKE ? OR m.customer_email LIKE ?)
-		 AND (?='' OR LOWER(COALESCE(p.payment_status,o.order_payment_status))=LOWER(?))
+		 AND (?='' OR LOWER(COALESCE(p.payment_status,o.payment_status))=LOWER(?))
 		 AND (?='' OR LOWER(o.order_status)=LOWER(?))
 		 AND (?='' OR o.order_delivery=?)
 		 ORDER BY o.order_date DESC,o.order_id DESC".$pdf_limit_sql);
@@ -227,7 +261,7 @@ else if($dataset==="orders")
 	$result = mysqli_stmt_get_result($stmt);
 	while($row = mysqli_fetch_assoc($result))
 	{
-		$rows[] = array($row["order_id"],$row["customer_name"],$row["customer_email"],$row["order_date"],$row["order_delivery"]==="Yes" ? "Delivery" : "Pickup",$row["order_payment"],number_format((float)$row["order_sst"],2,".",""),number_format((float)$row["order_total"],2,".",""),$row["display_payment_status"],$row["order_status"]);
+		$rows[] = array($row["order_id"],$row["customer_name"],$row["customer_email"],$row["order_date"],$row["order_delivery"]==="Yes" ? "Delivery" : "Pickup",$row["payment_method"],number_format((float)$row["order_sst"],2,".",""),number_format((float)$row["order_total"],2,".",""),$row["display_payment_status"],$row["order_status"]);
 	}
 	if($format==="pdf" && count($rows)>$pdf_row_limit)
 	{
@@ -242,25 +276,12 @@ else if($dataset==="orders")
 }
 else
 {
-	$staff_roles = array("Manager","Cashier","Chef","Delivery");
-	$current_staff_id = (string)$_SESSION["admin_id"];
-	$role_stmt = mysqli_prepare($connect,"SELECT staff_role FROM staff WHERE staff_id=? AND staff_isDelete=0 LIMIT 1");
-	if(!$role_stmt)
-	{
-		admin_export_fail(500,"The administrator permission could not be checked.");
-	}
-	mysqli_stmt_bind_param($role_stmt,"s",$current_staff_id);
-	mysqli_stmt_execute($role_stmt);
-	$role_result = mysqli_stmt_get_result($role_stmt);
-	$role_row = mysqli_fetch_assoc($role_result) ?: null;
-	mysqli_stmt_close($role_stmt);
-	if(($role_row["staff_role"] ?? "")!=="Manager")
-	{
-		admin_export_fail(403,"Only a Manager can export staff accounts.");
-	}
+	$staff_roles = array("Super Admin","Admin");
 
 	$search = trim((string)($_GET["search"] ?? ""));
 	$role_filter = trim((string)($_GET["role"] ?? ""));
+	$status_filter = trim((string)($_GET["status"] ?? ""));
+	if(!in_array($status_filter,array("","Active","Inactive"),true)) $status_filter = "";
 	if($role_filter!=="" && !in_array($role_filter,$staff_roles,true))
 	{
 		$role_filter = "";
@@ -269,17 +290,17 @@ else
 
 	// Password fields are intentionally excluded from the administrator export.
 	$stmt = mysqli_prepare($connect,
-		"SELECT staff_id,staff_name,staff_role,staff_email,staff_phone
+		"SELECT staff_id,staff_name,staff_role,staff_email,staff_phone,staff_isDelete
 		 FROM staff
-		 WHERE staff_isDelete=0
-		 AND (?='' OR staff_id LIKE ? OR staff_name LIKE ? OR staff_role LIKE ? OR staff_email LIKE ? OR staff_phone LIKE ?)
+		 WHERE (?='' OR staff_id LIKE ? OR staff_name LIKE ? OR staff_role LIKE ? OR staff_email LIKE ? OR staff_phone LIKE ?)
 		 AND (?='' OR staff_role=?)
-		 ORDER BY staff_name");
+		 AND (?='' OR staff_isDelete=CASE WHEN ?='Active' THEN 0 ELSE 1 END)
+		 ORDER BY staff_name".$pdf_limit_sql);
 	if(!$stmt)
 	{
 		admin_export_fail(500,"The staff export could not be prepared.");
 	}
-	mysqli_stmt_bind_param($stmt,"ssssssss",$search,$like_search,$like_search,$like_search,$like_search,$like_search,$role_filter,$role_filter);
+	mysqli_stmt_bind_param($stmt,"ssssssssss",$search,$like_search,$like_search,$like_search,$like_search,$like_search,$role_filter,$role_filter,$status_filter,$status_filter);
 	if(!mysqli_stmt_execute($stmt))
 	{
 		mysqli_stmt_close($stmt);
@@ -288,11 +309,18 @@ else
 	$result = mysqli_stmt_get_result($stmt);
 	while($row = mysqli_fetch_assoc($result))
 	{
-		$rows[] = array($row["staff_id"],$row["staff_name"],$row["staff_role"],$row["staff_email"],$row["staff_phone"]);
+		$rows[] = array($row["staff_id"],$row["staff_name"],$row["staff_role"],$row["staff_email"],$row["staff_phone"],(int)$row["staff_isDelete"]===0 ? "Active" : "Inactive");
+	}
+	if($format==="pdf" && count($rows)>$pdf_row_limit)
+	{
+		admin_export_fail(413,"Refine the Staff filters before downloading a PDF.");
 	}
 	mysqli_stmt_close($stmt);
-	$headers = array("Staff ID","Name","Role","Email","Phone");
+	$headers = array("Staff ID","Name","Role","Email","Phone","Status");
 	$filename = "easyorder-staff-".date("Ymd-His").".csv";
+	$pdf_title = "Staff List";
+	$pdf_subtitle = "Filters: Search ".($search!=="" ? $search : "All")." | Role ".($role_filter!=="" ? $role_filter : "All roles")." | Status ".($status_filter!=="" ? $status_filter : "All");
+	$pdf_weights = array(0.8,1.5,1.1,1.9,1.1,0.8);
 }
 
 // PDF list output reuses the exact prepared data and filters used by CSV.

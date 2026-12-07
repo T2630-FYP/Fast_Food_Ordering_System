@@ -1,14 +1,9 @@
 <?php
 
-// Block the report unless a valid administrator session is available.
-session_start();
-if(!isset($_SESSION["admin_id"]))
-{
-	header("Location: admin_login.php");
-	exit();
-}
-
-include("dataconnection.php");
+// Authenticate the current database identity before any page query or action.
+require_once(__DIR__."/admin_auth.php");
+$admin_identity = easyorder_admin_require_login(true);
+easyorder_admin_require_permission("reports");
 require_once("admin_shell.php");
 require_once("order_pricing_helpers.php");
 
@@ -76,7 +71,7 @@ else if($start_date!=="" && $end_date!=="" && $start_date>$end_date)
 // whose effective payment record is Paid. The order date controls the period.
 $paid_order_filter = "o.order_isDelete=0
 	AND LOWER(o.order_status)<>'cancelled'
-	AND LOWER(COALESCE(NULLIF(pay.payment_status,''),o.order_payment_status))='paid'
+	AND LOWER(COALESCE(NULLIF(pay.payment_status,''),o.payment_status))='paid'
 	AND (?='' OR DATE(o.order_date)>=?)
 	AND (?='' OR DATE(o.order_date)<=?)";
 
@@ -124,7 +119,7 @@ $best_sellers = admin_report_query($connect,
 	 WHERE ".$paid_order_filter."
 	 GROUP BY oi.item_product,oi.item_name,oi.item_category
 	 ORDER BY units_sold DESC,product_sales DESC,product_name
-	 LIMIT 10",
+	 LIMIT 5",
 	$start_date,$end_date);
 
 // Daily rows make the filtered totals traceable without adding hard-coded data.
@@ -176,7 +171,7 @@ if(strtolower((string)($_GET["download"] ?? ""))==="pdf")
 	}
 
 	require_once("pdf_document.php");
-	$pdf = new EasyOrderPdfDocument("Sales Report","Report period: ".$period_label." | Paid, non-cancelled orders","portrait");
+	$pdf = new EasyOrderPdfDocument("Sales Report","Report period: ".str_replace(" – "," to ",$period_label)." | Paid, non-cancelled orders","portrait");
 	$pdf->addSectionTitle("Sales Summary");
 	$pdf->addDefinitionList(array(
 		"Paid Orders" => $paid_orders,
@@ -226,143 +221,169 @@ $month_start = date("Y-m-01");
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<link rel="icon" type="image/jpeg" href="image/logo.jpg">
-	<meta charset="UTF-8">
-	<meta name="viewport" content="width=device-width, initial-scale=1.0">
-	<title>Sales Report - EasyOrder</title>
-	<link rel="stylesheet" href="public.css">
-	<link rel="stylesheet" href="admin.css">
+    <link rel="icon" type="image/jpeg" href="image/logo.jpg">
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sales Report - EasyOrder</title>
+    <link rel="stylesheet" href="public.css">
+    <link rel="stylesheet" href="admin.css?v=<?php echo filemtime(__DIR__."/admin.css"); ?>">
 </head>
 <body class="admin-body">
 <?php easyorder_admin_shell_start("admin_report.php"); ?>
 
-	<!-- Report heading explains the shared sales definition used by every total. -->
-	<section class="admin-page-heading admin-report-heading">
-		<div>
-			<p class="admin-eyebrow">SALES ANALYTICS</p>
-			<h1>Sales Report</h1>
-			<p>Review collected revenue, category performance and best sellers using paid, non-cancelled orders.</p>
-			<p class="admin-print-context">Report period: <?php echo admin_report_html($period_label); ?> · Printed <?php echo date("d M Y, h:i A"); ?></p>
-		</div>
-		<!-- Print the currently selected report period and database totals. -->
-		<div class="admin-output-actions">
-			<a class="admin-secondary-button" href="<?php echo admin_report_html($report_pdf_url); ?>">Download PDF</a>
-			<button type="button" class="admin-secondary-button" onclick="window.print()">Print Report</button>
-			<span class="admin-live-indicator"><i></i> Live database</span>
-		</div>
-	</section>
+<div class="eo-sales-report">
+    <section class="admin-page-heading admin-report-heading">
+        <div>
+            <h1>Sales Report</h1>
+            <p>Review collected revenue, category performance and best sellers using paid, non-cancelled orders.</p>
+            <p class="admin-print-context">Report period: <?php echo admin_report_html($period_label); ?> · Printed <?php echo date("d M Y, h:i A"); ?></p>
+        </div>
+        <div class="admin-output-actions">
+            <a class="admin-secondary-button" href="<?php echo admin_report_html($report_pdf_url); ?>">Export PDF</a>
+        </div>
+    </section>
 
-	<?php if($filter_error!==""): ?>
-		<div class="admin-alert admin-alert-error" role="alert"><?php echo admin_report_html($filter_error); ?> The report has been reset to all dates.</div>
-	<?php endif; ?>
+    <?php if($filter_error!==""): ?>
+        <div class="admin-alert admin-alert-error" role="alert"><?php echo admin_report_html($filter_error); ?> The report has been reset to all dates.</div>
+    <?php endif; ?>
+    <section class="admin-report-filter-panel" aria-label="Report period">
+        <div class="admin-report-filter-copy">
+            <span>REPORT PERIOD</span>
+            <strong><?php echo admin_report_html($period_label); ?></strong>
+            <small>Filtered by order date</small>
+        </div>
+        <form class="admin-report-filter-form" method="get" action="admin_report.php">
+            <label>
+                <span>Start date</span>
+                <input type="date" name="start_date" value="<?php echo admin_report_html($start_date); ?>">
+            </label>
+            <label>
+                <span>End date</span>
+                <input type="date" name="end_date" value="<?php echo admin_report_html($end_date); ?>">
+            </label>
+            <div class="admin-report-filter-actions">
+                <button type="submit">Apply Dates</button>
+                <a href="admin_report.php">Reset</a>
+            </div>
+        </form>
+        <nav class="admin-report-presets" aria-label="Report date presets">
+            <a href="admin_report.php?start_date=<?php echo $today; ?>&amp;end_date=<?php echo $today; ?>">Today</a>
+            <a href="admin_report.php?start_date=<?php echo $seven_days_ago; ?>&amp;end_date=<?php echo $today; ?>">Last 7 Days</a>
+            <a href="admin_report.php?start_date=<?php echo $month_start; ?>&amp;end_date=<?php echo $today; ?>">This Month</a>
+            <a href="admin_report.php">All Time</a>
+        </nav>
+    </section>
+    <section class="admin-report-stat-grid" aria-label="Filtered sales totals">
+        <article data-report-metric="paid-orders">
+            <span class="eo-report-metric-icon" aria-hidden="true"><?php echo easyorder_admin_icon("orders"); ?></span>
+            <div class="eo-report-metric-copy">
+                <span class="eo-report-metric-title">Paid Orders</span>
+                <strong><?php echo $paid_orders; ?></strong>
+                <small>Number of paid orders</small>
+            </div>
+        </article>
+        <article data-report-metric="units-sold">
+            <span class="eo-report-metric-icon" aria-hidden="true"><?php echo easyorder_admin_icon("units"); ?></span>
+            <div class="eo-report-metric-copy">
+                <span class="eo-report-metric-title">Units Sold</span>
+                <strong><?php echo $units_sold; ?></strong>
+                <small>Total units sold</small>
+            </div>
+        </article>
+        <article data-report-metric="collected-sst">
+            <span class="eo-report-metric-icon eo-report-sst-icon" aria-hidden="true">SST</span>
+            <div class="eo-report-metric-copy">
+                <span class="eo-report-metric-title">SST Collected (6%)</span>
+                <strong>RM <?php echo number_format($collected_sst,2); ?></strong>
+                <small>Sales tax collected (6%)</small>
+            </div>
+        </article>
+        <article data-report-metric="collected-revenue">
+            <span class="eo-report-metric-icon" aria-hidden="true"><?php echo easyorder_admin_icon("revenue"); ?></span>
+            <div class="eo-report-metric-copy">
+                <span class="eo-report-metric-title">Collected Revenue</span>
+                <strong>RM <?php echo number_format($collected_revenue,2); ?></strong>
+                <small>Total revenue from paid orders</small>
+            </div>
+        </article>
+    </section>
 
-	<!-- GET filters make the selected report period bookmarkable and repeatable. -->
-	<section class="admin-report-filter-panel">
-		<div class="admin-report-filter-copy">
-			<span>REPORT PERIOD</span>
-			<strong><?php echo admin_report_html($period_label); ?></strong>
-			<small>Filtered by order date</small>
-		</div>
-		<form class="admin-report-filter-form" method="get" action="admin_report.php">
-			<label><span>Start date</span><input type="date" name="start_date" value="<?php echo admin_report_html($start_date); ?>"></label>
-			<label><span>End date</span><input type="date" name="end_date" value="<?php echo admin_report_html($end_date); ?>"></label>
-			<div class="admin-report-filter-actions">
-				<button type="submit">Apply Dates</button>
-				<a href="admin_report.php">Reset</a>
-			</div>
-		</form>
-		<nav class="admin-report-presets" aria-label="Report date presets">
-			<a href="admin_report.php?start_date=<?php echo $today; ?>&amp;end_date=<?php echo $today; ?>">Today</a>
-			<a href="admin_report.php?start_date=<?php echo $seven_days_ago; ?>&amp;end_date=<?php echo $today; ?>">Last 7 Days</a>
-			<a href="admin_report.php?start_date=<?php echo $month_start; ?>&amp;end_date=<?php echo $today; ?>">This Month</a>
-			<a href="admin_report.php">All Time</a>
-		</nav>
-	</section>
-
-	<!-- Every summary card is calculated from the same paid-order date range. -->
-	<section class="admin-report-stat-grid" aria-label="Filtered sales totals">
-		<article data-report-metric="paid-orders"><span>OR</span><div><strong><?php echo $paid_orders; ?></strong><small>Paid Orders</small></div></article>
-		<article data-report-metric="units-sold"><span>UN</span><div><strong><?php echo $units_sold; ?></strong><small>Units Sold</small></div></article>
-		<article data-report-metric="product-sales"><span>PS</span><div><strong>RM <?php echo number_format($product_sales_total,2); ?></strong><small>Product Sales</small></div></article>
-		<article data-report-metric="collected-sst"><span>6%</span><div><strong>RM <?php echo number_format($collected_sst,2); ?></strong><small>SST Collected</small></div></article>
-		<article class="accent" data-report-metric="collected-revenue"><span>RM</span><div><strong>RM <?php echo number_format($collected_revenue,2); ?></strong><small>Collected Revenue</small></div></article>
-		<article data-report-metric="average-order"><span>AV</span><div><strong>RM <?php echo number_format($average_order,2); ?></strong><small>Average Order</small></div></article>
-	</section>
-
-	<p class="admin-report-definition"><strong>Report rule:</strong> only Paid, non-cancelled, non-deleted orders are included. Product Sales uses item subtotals; SST is 6% of each order's merchandise subtotal; Collected Revenue uses final totals including SST and any delivery fee.</p>
-
-	<section class="admin-report-grid">
-		<!-- Category performance answers where product revenue comes from. -->
-		<article class="admin-report-panel admin-report-category-panel">
-			<header class="admin-section-heading">
-				<div><p class="admin-eyebrow">CATEGORY PERFORMANCE</p><h2>Sales by Category</h2></div>
-				<span><?php echo count($category_sales); ?> categor<?php echo count($category_sales)===1 ? "y" : "ies"; ?></span>
-			</header>
-			<?php if($category_sales): ?>
-				<div class="admin-report-table-wrap">
-					<table class="admin-report-table">
-						<thead><tr><th>Category</th><th>Units</th><th>Product Sales</th><th>Share</th></tr></thead>
-						<tbody>
-						<?php foreach($category_sales as $category): ?>
-							<?php $category_share = $product_sales_total>0 ? round(((float)$category["product_sales"]/$product_sales_total)*100,1) : 0; ?>
-							<tr data-category="<?php echo admin_report_html($category["category_name"]); ?>">
-								<td><strong><?php echo admin_report_html($category["category_name"]); ?></strong></td>
-								<td><?php echo (int)$category["units_sold"]; ?></td>
-								<td>RM <?php echo number_format((float)$category["product_sales"],2); ?></td>
-								<td><div class="admin-report-share"><span style="width:<?php echo min(100,max(0,$category_share)); ?>%"></span></div><small><?php echo number_format($category_share,1); ?>%</small></td>
-							</tr>
-						<?php endforeach; ?>
-						</tbody>
-					</table>
-				</div>
-			<?php else: ?>
-				<div class="admin-empty-state"><span>0</span><strong>No paid category sales</strong><p>Try another date range or confirm an order payment.</p></div>
-			<?php endif; ?>
-		</article>
-
-		<!-- Product ranking uses the same paid orders as the summary cards. -->
-		<article class="admin-report-panel admin-report-best-panel">
-			<header class="admin-section-heading">
-				<div><p class="admin-eyebrow">PRODUCT PERFORMANCE</p><h2>Best Sellers</h2></div>
-				<span>Top 10</span>
-			</header>
-			<?php if($best_sellers): ?>
-				<ol class="admin-report-ranking">
-				<?php foreach($best_sellers as $index=>$product): ?>
-					<li data-product-id="<?php echo admin_report_html($product["item_product"]); ?>">
-						<b><?php echo $index+1; ?></b>
-						<div><strong><?php echo admin_report_html($product["product_name"]); ?></strong><small><?php echo admin_report_html($product["item_product"]); ?> · <?php echo (int)$product["units_sold"]; ?> unit<?php echo (int)$product["units_sold"]===1 ? "" : "s"; ?></small></div>
-						<span>RM <?php echo number_format((float)$product["product_sales"],2); ?></span>
-					</li>
-				<?php endforeach; ?>
-				</ol>
-			<?php else: ?>
-				<div class="admin-empty-state"><span>0</span><strong>No best sellers for this period</strong><p>Paid product sales will appear here.</p></div>
-			<?php endif; ?>
-		</article>
-
-		<!-- Daily totals make the source of the filtered revenue easy to verify. -->
-		<article class="admin-report-panel admin-report-daily-panel">
-			<header class="admin-section-heading">
-				<div><p class="admin-eyebrow">DAILY BREAKDOWN</p><h2>Paid Sales by Date</h2></div>
-				<span><?php echo count($daily_sales); ?> active day<?php echo count($daily_sales)===1 ? "" : "s"; ?></span>
-			</header>
-			<?php if($daily_sales): ?>
-				<div class="admin-report-table-wrap">
-					<table class="admin-report-table">
-						<thead><tr><th>Date</th><th>Paid Orders</th><th>SST (6%)</th><th>Collected Revenue</th></tr></thead>
-						<tbody>
-						<?php foreach($daily_sales as $day): ?>
-							<tr data-sales-date="<?php echo admin_report_html($day["sales_date"]); ?>"><td><strong><?php echo admin_report_html(date("d M Y",strtotime($day["sales_date"]))); ?></strong></td><td><?php echo (int)$day["paid_orders"]; ?></td><td>RM <?php echo number_format((float)$day["collected_sst"],2); ?></td><td>RM <?php echo number_format((float)$day["collected_revenue"],2); ?></td></tr>
-						<?php endforeach; ?>
-						</tbody>
-					</table>
-				</div>
-			<?php else: ?>
-				<div class="admin-empty-state"><span>0</span><strong>No paid sales in this period</strong><p>Reset the dates to review all recorded sales.</p></div>
-			<?php endif; ?>
-		</article>
-	</section>
+    <section class="admin-report-grid" aria-label="Sales report details">
+        <article class="admin-report-panel admin-report-category-panel">
+            <header class="admin-section-heading">
+                <div><p class="admin-eyebrow">CATEGORY PERFORMANCE</p><h2>Sales by Category</h2></div>
+                <span><?php echo count($category_sales); ?> categor<?php echo count($category_sales)===1 ? "y" : "ies"; ?></span>
+            </header>
+            <?php if($category_sales): ?>
+                <div class="admin-report-table-wrap">
+                    <table class="admin-report-table">
+                        <thead><tr><th scope="col">Category</th><th scope="col">Units</th><th scope="col">Product Sales</th><th scope="col">Share</th></tr></thead>
+                        <tbody>
+                        <?php foreach($category_sales as $category): ?>
+                            <?php $category_share = $product_sales_total>0 ? round(((float)$category["product_sales"]/$product_sales_total)*100,1) : 0; ?>
+                            <tr data-category="<?php echo admin_report_html($category["category_name"]); ?>">
+                                <td><strong><?php echo admin_report_html($category["category_name"]); ?></strong></td>
+                                <td><?php echo (int)$category["units_sold"]; ?></td>
+                                <td>RM <?php echo number_format((float)$category["product_sales"],2); ?></td>
+                                <td><div class="admin-report-share"><span style="width:<?php echo min(100,max(0,$category_share)); ?>%"></span></div><small><?php echo number_format($category_share,1); ?>%</small></td>
+                            </tr>
+                        <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                </div>
+            <?php else: ?>
+                <div class="admin-empty-state"><span>0</span><strong>No paid category sales</strong><p>Try another date range or confirm an order payment.</p></div>
+            <?php endif; ?>
+        </article>
+        <article class="admin-report-panel admin-report-best-panel">
+            <header class="admin-section-heading">
+                <div><p class="admin-eyebrow">PRODUCT PERFORMANCE</p><h2>Best Sellers</h2></div>
+                <span>Top 5</span>
+            </header>
+            <?php if($best_sellers): ?>
+                <ol class="admin-report-ranking">
+                    <?php foreach($best_sellers as $index=>$product): ?>
+                        <li data-product-id="<?php echo admin_report_html($product["item_product"]); ?>">
+                            <b><?php echo $index+1; ?></b>
+                            <div>
+                                <strong><?php echo admin_report_html($product["product_name"]); ?></strong>
+                                <small><?php echo admin_report_html($product["item_product"]); ?> · <?php echo (int)$product["units_sold"]; ?> unit<?php echo (int)$product["units_sold"]===1 ? "" : "s"; ?></small>
+                            </div>
+                            <span>RM <?php echo number_format((float)$product["product_sales"],2); ?></span>
+                        </li>
+                    <?php endforeach; ?>
+                </ol>
+            <?php else: ?>
+                <div class="admin-empty-state"><span>0</span><strong>No best sellers for this period</strong><p>Paid product sales will appear here.</p></div>
+            <?php endif; ?>
+        </article>
+        <article class="admin-report-panel admin-report-daily-panel">
+            <header class="admin-section-heading">
+                <div><p class="admin-eyebrow">DAILY BREAKDOWN</p><h2>Paid Sales by Date</h2></div>
+                <span><?php echo count($daily_sales); ?> active day<?php echo count($daily_sales)===1 ? "" : "s"; ?></span>
+            </header>
+            <?php if($daily_sales): ?>
+                <div class="admin-report-table-wrap">
+                    <table class="admin-report-table">
+                        <thead><tr><th scope="col">Date</th><th scope="col">Paid Orders</th><th scope="col">SST (6%)</th><th scope="col">Collected Revenue</th></tr></thead>
+                        <tbody>
+                        <?php foreach($daily_sales as $day): ?>
+                            <tr data-sales-date="<?php echo admin_report_html($day["sales_date"]); ?>">
+                                <td><strong><?php echo admin_report_html(date("d M Y",strtotime($day["sales_date"]))); ?></strong></td>
+                                <td><?php echo (int)$day["paid_orders"]; ?></td>
+                                <td>RM <?php echo number_format((float)$day["collected_sst"],2); ?></td>
+                                <td>RM <?php echo number_format((float)$day["collected_revenue"],2); ?></td>
+                            </tr>
+                        <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                </div>
+            <?php else: ?>
+                <div class="admin-empty-state"><span>0</span><strong>No paid sales in this period</strong><p>Reset the dates to review all recorded sales.</p></div>
+            <?php endif; ?>
+        </article>
+    </section>
+</div>
 
 <?php easyorder_admin_shell_end(); ?>
 </body>
