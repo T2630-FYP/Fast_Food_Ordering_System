@@ -47,7 +47,7 @@ if($_SERVER["REQUEST_METHOD"]==="POST" && isset($_POST["forgot_password_btn"]))
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Forgot Password</title>
-<link rel="stylesheet" href="public.css?v=20261024-shell1">
+<link rel="stylesheet" href="public.css?v=20261104-recovery-titles2">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@600&amp;display=swap">
 <script src="customer.js?v=20261028-consolidated1" defer></script>
 </head>
@@ -60,7 +60,7 @@ if($_SERVER["REQUEST_METHOD"]==="POST" && isset($_POST["forgot_password_btn"]))
 </div>
 
 <div id="main" role="main">
-<h2 class="section-title">Forgot Password</h2>
+<h2 class="section-title recovery-page-title">Forgot Password</h2>
 <p class="intro">Enter the email address registered with your EasyOrder account.</p>
 
 <div class="recovery-card">
