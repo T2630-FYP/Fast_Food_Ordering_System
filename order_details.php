@@ -9,6 +9,7 @@ if(!isset($_SESSION["customer_id"]))
 
 include("dataconnection.php");
 require_once(__DIR__."/customer_navigation.php");
+require_once(__DIR__."/order_workflow.php");
 require_once("order_pricing_helpers.php");
 
 $mid = (int)$_SESSION["customer_id"];
@@ -41,13 +42,13 @@ function order_details_status_class($status,$group)
 {
 	$normalised = strtolower(trim((string)$status));
 	$known = array(
-		"payment" => array("paid","pending","unpaid","failed"),
-		"order" => array("preparing","delivery","completed","cancelled")
+		"payment" => array("pending","paid","cancelled"),
+		"order" => array("preparing","ready for pickup","out for delivery","completed","cancelled")
 	);
 
 	if(isset($known[$group]) && in_array($normalised,$known[$group],true))
 	{
-		return "order-status-".$normalised;
+		return "order-status-".str_replace(" ","-",$normalised);
 	}
 
 	return "order-status-neutral";
@@ -62,7 +63,7 @@ else
 {
 	// The customer condition is part of the SQL query so another customer can never
 	// retrieve the order, delivery address or payment metadata by changing the URL.
-	$order_sql = "SELECT o.order_id,o.order_date,o.order_total,o.order_payment,o.order_payment_status,"
+	$order_sql = "SELECT o.order_id,o.order_date,o.order_total,o.payment_method,o.payment_status,"
 		."o.order_delivery,o.order_address,o.order_status,m.customer_name,m.customer_email,m.customer_phone,"
 		."p.payment_reference,p.payment_method AS saved_payment_method,p.payment_amount,"
 		."p.payment_status AS saved_payment_status,p.payment_paid_at "
@@ -136,9 +137,8 @@ foreach($items as $item)
 }
 $sst_amount = easyorder_sst_amount($item_subtotal);
 $delivery_fee = $order ? easyorder_delivery_amount($order["order_delivery"]) : 0.00;
-$payment_status = $order ? (string)($order["saved_payment_status"] ?: $order["order_payment_status"]) : "";
-$payment_method = $order ? (string)($order["saved_payment_method"] ?: $order["order_payment"]) : "";
-$can_retry_card_payment = $order && $order["order_payment"]==="Credit Card" && $payment_status==="Pending";
+$payment_status = $order ? (string)($order["saved_payment_status"] ?: $order["payment_status"]) : "";
+$payment_method = $order ? (string)($order["saved_payment_method"] ?: $order["payment_method"]) : "";
 
 // Create a receipt only after the owner-bound order query has succeeded.
 if(strtolower((string)($_GET["download"] ?? ""))==="pdf")
@@ -186,6 +186,13 @@ if(strtolower((string)($_GET["download"] ?? ""))==="pdf")
 	));
 	$pdf->download("easyorder-receipt-".$order_id.".pdf");
 }
+
+// Show the checkout confirmation once, only on the customer's own order page.
+$show_order_success = $order && $page_error==="" && (int)($_SESSION["placed_order_id"] ?? 0)===$order_id;
+if($show_order_success)
+{
+	unset($_SESSION["placed_order_id"]);
+}
 ?>
 
 <!DOCTYPE html>
@@ -195,7 +202,7 @@ if(strtolower((string)($_GET["download"] ?? ""))==="pdf")
 <link rel="icon" type="image/jpeg" href="image/logo.jpg">
 <meta charset="UTF-8">
 <title>Order Details</title>
-<link rel="stylesheet" href="public.css?v=20261024-shell1">
+<link rel="stylesheet" href="public.css?v=20261104-order-status1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@600&amp;display=swap">
 </head>
 
@@ -208,6 +215,16 @@ if(strtolower((string)($_GET["download"] ?? ""))==="pdf")
 </div>
 
 <main id="main"><!-- Secure order details content -->
+
+<?php if($show_order_success) { ?>
+<section class="order-success-banner" role="status">
+<div>
+<strong>Order placed successfully.</strong>
+<span>Your Order ID is #<?php echo $order_id; ?>. You can view its payment and preparation status below.</span>
+</div>
+<a href="category.php">Continue Shopping</a>
+</section>
+<?php } ?>
 
 <div class="order-page-heading"><!-- Page heading and history return link -->
 <div>
@@ -297,9 +314,6 @@ if(strtolower((string)($_GET["download"] ?? ""))==="pdf")
 <div><dt>Paid At</dt><dd><?php echo order_details_html(order_details_datetime($order["payment_paid_at"])); ?></dd></div>
 <?php } ?>
 </dl>
-<?php if($can_retry_card_payment) { ?>
-<a class="order-payment-link" href="payment.php?order_id=<?php echo (int)$order["order_id"]; ?>">Complete Card Payment</a>
-<?php } ?>
 </section>
 </div>
 
@@ -311,9 +325,6 @@ if(strtolower((string)($_GET["download"] ?? ""))==="pdf")
 </section>
 
 <div class="order-details-actions"><!-- Order detail navigation actions -->
-<?php if($can_retry_card_payment) { ?>
-<a class="payment-primary-link" href="payment.php?order_id=<?php echo (int)$order["order_id"]; ?>">Pay This Order</a>
-<?php } ?>
 <a class="payment-secondary-link" href="order_details.php?order_id=<?php echo (int)$order["order_id"]; ?>&amp;download=pdf">Download Receipt</a>
 <a class="payment-secondary-link" href="order_history.php">Back to Order History</a>
 <a class="payment-secondary-link" href="category.php">Order Again</a>

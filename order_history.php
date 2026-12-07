@@ -9,6 +9,7 @@ if(!isset($_SESSION["customer_id"]))
 
 include("dataconnection.php");
 require_once(__DIR__."/customer_navigation.php");
+require_once(__DIR__."/order_workflow.php");
 
 $mid = (int)$_SESSION["customer_id"];
 $orders = array();
@@ -32,8 +33,8 @@ function order_history_status_class($status,$group)
 {
 	$normalised = strtolower(trim((string)$status));
 	$known = array(
-		"payment" => array("paid","pending","unpaid","failed"),
-		"order" => array("preparing","delivery","completed","cancelled","delivered","picked up","out for delivery","ready for pickup")
+		"payment" => array("pending","paid","cancelled"),
+		"order" => array("preparing","ready for pickup","out for delivery","completed","cancelled")
 	);
 
 	if(isset($known[$group]) && in_array($normalised,$known[$group],true))
@@ -45,8 +46,8 @@ function order_history_status_class($status,$group)
 }
 
 // Read only the current customer's active orders, with the latest order first.
-$history_sql = "SELECT o.order_id,o.order_date,o.order_total,o.order_payment,o.order_payment_status,o.order_status,"
-	."COALESCE(p.payment_status,o.order_payment_status) AS display_payment_status,"
+$history_sql = "SELECT o.order_id,o.order_date,o.order_total,o.payment_method,o.payment_status,o.order_status,"
+	."COALESCE(p.payment_status,o.payment_status) AS display_payment_status,"
 	."(SELECT COALESCE(SUM(oi.item_qty),0) FROM order_items oi WHERE oi.item_order=o.order_id) AS total_item_qty "
 	."FROM orders o LEFT JOIN payments p ON p.payment_order=o.order_id "
 	."WHERE o.order_customer=? AND o.order_isDelete=0 "
@@ -83,8 +84,8 @@ else
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Order History | EasyOrder</title>
-<link rel="stylesheet" href="public.css?v=20261029-history1">
-<link rel="stylesheet" href="customer.css?v=20261029-history4">
+<link rel="stylesheet" href="public.css?v=20261104-order-status1">
+<link rel="stylesheet" href="customer.css?v=20261104-order-status1">
 <script src="customer.js?v=20261029-history4" defer></script>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@600&amp;display=swap">
 </head>
@@ -191,7 +192,7 @@ else
                 <td><time datetime="<?php echo order_history_html($order_datetime); ?>"><?php echo order_history_html(order_history_datetime($order["order_date"])); ?></time></td>
                 <td><?php echo (int)$order["total_item_qty"]; ?> item<?php echo (int)$order["total_item_qty"]===1 ? "" : "s"; ?></td>
                 <td><strong class="eo-history-total">RM <?php echo number_format((float)$order["order_total"],2); ?></strong></td>
-                <td><?php echo order_history_html($order["order_payment"]); ?></td>
+                <td><?php echo order_history_html($order["payment_method"]); ?></td>
                 <td><span class="eo-history-badge <?php echo order_history_status_class($payment_status,"payment"); ?>"><?php echo order_history_html($payment_status); ?></span></td>
                 <td><span class="eo-history-badge <?php echo order_history_status_class($order_status,"order"); ?>"><?php echo order_history_html($order_status); ?></span></td>
                 <td class="eo-history-action"><a href="order_details.php?order_id=<?php echo (int)$order["order_id"]; ?>">View Details</a></td>
