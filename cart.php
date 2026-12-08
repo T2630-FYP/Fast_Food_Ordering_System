@@ -177,7 +177,12 @@ if($cart_action!="")
 		}
 		else if($cart_action=="update")
 		{
-			$qty = (int)($_POST["qty"] ?? 0);
+			$raw_qty = $_POST["qty"] ?? "";
+			if(!is_string($raw_qty) || !preg_match('/\A[0-9]+\z/',$raw_qty) || (int)$raw_qty<1)
+			{
+				throw new RuntimeException("Enter a whole number of at least 1.");
+			}
+			$qty = (int)$raw_qty;
 			$stmt = mysqli_prepare($connect,"SELECT product_name,product_stock,product_status FROM product WHERE product_id=? FOR UPDATE");
 			mysqli_stmt_bind_param($stmt,"s",$pid);
 			mysqli_stmt_execute($stmt);
@@ -193,7 +198,7 @@ if($cart_action!="")
 			mysqli_stmt_close($stmt);
 			if(!$cart_item_exists) throw new Exception("This item is no longer in your cart. Refresh your cart before continuing.");
 
-			if(!$prow || $prow["product_status"]!="Active" || $qty<=0 || $prow["product_stock"]<=0)
+			if(!$prow || $prow["product_status"]!="Active" || $prow["product_stock"]<=0)
 			{
 				$stmt = mysqli_prepare($connect,"DELETE FROM cart WHERE cart_customer=? AND cart_product=?");
 				mysqli_stmt_bind_param($stmt,"is",$mid,$pid);
@@ -208,8 +213,7 @@ if($cart_action!="")
 			{
 				if($qty > $prow["product_stock"])
 				{
-					$qty = (int)$prow["product_stock"];
-					$_SESSION["cart_error"] = "Only ".$qty." of ".$prow["product_name"]." are available, so the quantity has been set to ".$qty.".";
+					throw new RuntimeException("Only ".(int)$prow["product_stock"]." of ".$prow["product_name"]." are available.");
 				}
 
 				$stmt = mysqli_prepare($connect,"UPDATE cart SET cart_qty=? WHERE cart_customer=? AND cart_product=?");
@@ -524,7 +528,7 @@ $clear_confirm = $has_reward ? "Clear all items and rewards? Reward points will 
 <title>Shopping Cart</title>
 <link rel="stylesheet" href="public.css?v=20261028-cart1">
 <link rel="stylesheet" href="customer.css?v=20261029-food-bg1">
-<script src="customer.js?v=20261030-cart-order1" defer></script>
+<script src="customer.js?v=20261208-order-inputs" defer></script>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@600&amp;display=swap">
 </head>
 

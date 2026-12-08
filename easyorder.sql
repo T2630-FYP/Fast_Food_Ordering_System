@@ -652,6 +652,21 @@ ALTER TABLE `orders`
   ADD CONSTRAINT `chk_orders_cancelled_card` CHECK (`payment_status`<>'Cancelled' OR `payment_method`='Credit Card'),
   ADD CONSTRAINT `chk_orders_pickup_route` CHECK (`order_status`<>'Ready for Pickup' OR `order_delivery`='No'),
   ADD CONSTRAINT `chk_orders_delivery_route` CHECK (`order_status`<>'Out for Delivery' OR `order_delivery`='Yes');
+
+CREATE TABLE IF NOT EXISTS product_review (
+  review_id int(11) NOT NULL AUTO_INCREMENT,
+  review_customer int(11) NOT NULL,
+  review_product char(5) CHARACTER SET latin1 COLLATE latin1_swedish_ci NOT NULL,
+  review_rating tinyint(3) unsigned NOT NULL,
+  review_comment varchar(500) NOT NULL,
+  review_created_at datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (review_id),
+  UNIQUE KEY uq_product_review_customer_product (review_customer,review_product),
+  KEY idx_product_review_recent (review_product,review_created_at,review_id),
+  CONSTRAINT chk_product_review_rating CHECK (review_rating BETWEEN 1 AND 5),
+  CONSTRAINT fk_product_review_customer FOREIGN KEY (review_customer) REFERENCES customer (customer_id) ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT fk_product_review_product FOREIGN KEY (review_product) REFERENCES product (product_id) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 COMMIT;
 
 /*!40101 SET CHARACTER_SET_CLIENT=@OLD_CHARACTER_SET_CLIENT */;

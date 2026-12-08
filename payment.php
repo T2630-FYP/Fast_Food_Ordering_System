@@ -111,8 +111,11 @@ else if($_SERVER["REQUEST_METHOD"]==="POST" && $is_open_draft)
     else if(isset($_POST["pay_now"]))
     {
 		$cardholder = trim((string)($_POST["cardholder"] ?? ""));
-		$card_number = preg_replace("/\D/","",(string)($_POST["card_number"] ?? ""));
-		$expiry = trim((string)($_POST["expiry"] ?? ""));
+		$card_input = $_POST["card_number"] ?? "";
+		$card_number = is_string($card_input) && preg_match('/\A(?:[0-9]{16}|[0-9]{4}(?: [0-9]{4}){3})\z/',$card_input)
+			? str_replace(" ","",$card_input) : "";
+		$expiry_input = $_POST["expiry"] ?? "";
+		$expiry = is_string($expiry_input) ? trim($expiry_input) : "";
 		$cvv = trim((string)($_POST["cvv"] ?? ""));
 
 		// Repeat every important format check on the server, even though the
@@ -121,21 +124,18 @@ else if($_SERVER["REQUEST_METHOD"]==="POST" && $is_open_draft)
 		{
 			$payment_error = "Please enter the cardholder name shown on the card.";
 		}
-		else if(strlen($card_number)<13 || strlen($card_number)>19)
+		else if($card_number==="")
 		{
-			$payment_error = "Please enter a valid card number.";
+			$payment_error = "Please enter a 16-digit card number.";
 		}
-		else if(!preg_match("/^(0[1-9]|1[0-2])\/(\d{2})$/",$expiry,$expiry_parts))
+		else if(!preg_match('/\A(0[1-9]|1[0-2])\/([0-9]{2})\z/',$expiry,$expiry_parts))
 		{
 			$payment_error = "Please enter a valid expiry date in MM/YY format.";
 		}
 		else
 		{
-			$expiry_year = 2000+(int)$expiry_parts[2];
-			$expiry_month = (int)$expiry_parts[1];
-			$current_year = (int)date("Y");
-			$current_month = (int)date("n");
-			if($expiry_year<$current_year || ($expiry_year===$current_year && $expiry_month<$current_month))
+			$expiry_period = (2000+(int)$expiry_parts[2])*100+(int)$expiry_parts[1];
+			if($expiry_period<(int)date("Ym"))
 			{
 				$payment_error = "This card has expired. Please use another card.";
 			}
@@ -211,6 +211,7 @@ if($payment_available)
 <title>Card Payment</title>
 <link rel="stylesheet" href="public.css?v=20261104-order-status1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@600&amp;display=swap">
+<?php if($payment_available) { ?><script src="customer.js?v=20261208-card-input-limits" defer></script><?php } ?>
 </head>
 
 <body>
@@ -281,13 +282,13 @@ View Order History
 
 <div class="payment-field">
 <label for="card-number">Card Number <span>*</span></label>
-<input id="card-number" name="card_number" type="text" inputmode="numeric" maxlength="23" placeholder="1234 5678 9012 3456" aria-describedby="card-security-note" required>
+<input id="card-number" name="card_number" type="text" inputmode="numeric" maxlength="19" pattern="[0-9]{16}|[0-9]{4}(?: [0-9]{4}){3}" title="Enter exactly 16 digits." placeholder="1234 5678 9012 3456" aria-describedby="card-security-note" required>
 </div>
 
 <div class="payment-field-row">
 <div class="payment-field">
 <label for="expiry">Expiry <span>*</span></label>
-<input id="expiry" name="expiry" type="text" inputmode="numeric" maxlength="5" placeholder="MM/YY" required>
+<input id="expiry" name="expiry" type="text" inputmode="numeric" maxlength="5" pattern="(0[1-9]|1[0-2])/[0-9]{2}" title="Enter the expiry date in MM/YY format." data-current-period="<?php echo date("Ym"); ?>" placeholder="MM/YY" required>
 </div>
 <div class="payment-field">
 <label for="cvv">CVV <span>*</span></label>
@@ -337,55 +338,6 @@ View Order History
 </main>
 
 <?php easyorder_render_customer_footer(isset($_SESSION["customer_id"])); ?>
-
-<?php if($payment_available) { ?>
-<script>
-(function()
-{
-	const form=document.getElementById("payment-form");
-	const cardNumber=document.getElementById("card-number");
-	const expiry=document.getElementById("expiry");
-	const cvv=document.getElementById("cvv");
-	const payButton=document.getElementById("pay-now");
-
-	// Format card inputs for readability without storing their values.
-	cardNumber.addEventListener("input",function()
-	{
-		const digits=cardNumber.value.replace(/\D/g,"").slice(0,19);
-		cardNumber.value=digits.replace(/(.{4})/g,"$1 ").trim();
-	});
-
-	expiry.addEventListener("input",function()
-	{
-		const digits=expiry.value.replace(/\D/g,"").slice(0,4);
-		expiry.value=digits.length>2 ? digits.slice(0,2)+"/"+digits.slice(2) : digits;
-	});
-
-	cvv.addEventListener("input",function()
-	{
-		cvv.value=cvv.value.replace(/\D/g,"").slice(0,4);
-	});
-
-	form.addEventListener("submit",function(event)
-	{
-		if(event.submitter && event.submitter.name==="cancel_payment")
-		{
-			return;
-		}
-		if(form.checkValidity())
-		{
-			// Delay the disabled state until the browser has captured the clicked
-			// submit button's name/value in the form request.
-			window.setTimeout(function()
-			{
-				payButton.disabled=true;
-				payButton.textContent="Processing Payment...";
-			},0);
-		}
-	});
-})();
-</script>
-<?php } ?>
 
 </body>
 </html>

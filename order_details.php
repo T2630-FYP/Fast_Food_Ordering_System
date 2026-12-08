@@ -203,6 +203,7 @@ if($show_order_success)
 <meta charset="UTF-8">
 <title>Order Details</title>
 <link rel="stylesheet" href="public.css?v=20261104-order-status1">
+<link rel="stylesheet" href="customer.css?v=20261207-order-details">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@600&amp;display=swap">
 </head>
 
@@ -214,7 +215,7 @@ if($show_order_success)
 <?php easyorder_render_customer_navigation_links(isset($_SESSION["customer_id"])); ?>
 </div>
 
-<main id="main"><!-- Secure order details content -->
+<main id="main" class="eo-order-details"><!-- Secure order details content -->
 
 <?php if($show_order_success) { ?>
 <section class="order-success-banner" role="status">
@@ -226,14 +227,11 @@ if($show_order_success)
 </section>
 <?php } ?>
 
-<div class="order-page-heading"><!-- Page heading and history return link -->
-<div>
-<p class="checkout-step-label">PURCHASE DETAILS</p>
-<h2 class="section-title">Order Details<?php if($order) { ?> <span>#<?php echo (int)$order["order_id"]; ?></span><?php } ?></h2>
-<p class="intro">View the saved items, delivery information and payment record for this order.</p>
-</div>
-<a class="order-heading-link" href="order_history.php">Back to Order History</a>
-</div>
+<article class="order-details-card" aria-labelledby="order-details-title">
+<header class="order-page-heading">
+<h2 id="order-details-title" class="section-title">Order Details<?php if($order) { ?> <span>#<?php echo (int)$order["order_id"]; ?></span><?php } ?></h2>
+<a class="order-heading-link" href="order_history.php"><span aria-hidden="true">&larr;</span> Back to Order History</a>
+</header>
 
 <?php if($page_error!=="") { ?>
 
@@ -246,25 +244,20 @@ if($show_order_success)
 
 <?php } else { ?>
 
-<article class="order-details-card"><!-- Complete customer-owned order record -->
-<header class="order-details-header">
-<div>
-<p class="order-details-label">ORDER #<?php echo (int)$order["order_id"]; ?></p>
-<h3>Placed on <?php echo order_details_html(order_details_datetime($order["order_date"])); ?></h3>
+<div class="order-details-header">
+<div class="order-details-date">
+<span>Placed on</span>
+<strong><?php echo order_details_html(order_details_datetime($order["order_date"])); ?></strong>
 </div>
-<div class="order-details-statuses" aria-label="Order and payment statuses">
+<div class="order-details-statuses" role="group" aria-label="Order and payment statuses">
 <span class="order-status-badge <?php echo order_details_status_class($payment_status,"payment"); ?>">Payment: <?php echo order_details_html($payment_status); ?></span>
 <span class="order-status-badge <?php echo order_details_status_class($order["order_status"],"order"); ?>">Order: <?php echo order_details_html($order["order_status"]); ?></span>
 </div>
-</header>
+</div>
 
 <section class="order-details-section" aria-labelledby="ordered-items-heading"><!-- Purchased item snapshots -->
 <div class="order-details-section-heading">
-<div>
-<p class="checkout-step-label">ORDER CONTENTS</p>
 <h3 id="ordered-items-heading">Ordered Items</h3>
-</div>
-<span><?php echo count($items); ?> product line<?php echo count($items)===1 ? "" : "s"; ?></span>
 </div>
 
 <table class="order-items-table">
@@ -279,20 +272,22 @@ if($show_order_success)
 <tbody>
 <?php foreach($items as $item) { ?>
 <tr>
-<td><strong><?php echo order_details_html($item["item_name"]); ?></strong><small><?php echo order_details_html($item["item_product"]); ?></small></td>
+<td><strong><?php echo order_details_html($item["item_name"]); ?></strong></td>
 <td>RM <?php echo number_format((float)$item["item_price"],2); ?></td>
 <td><?php echo (int)$item["item_qty"]; ?></td>
 <td><strong>RM <?php echo number_format((float)$item["item_subtotal"],2); ?></strong></td>
 </tr>
 <?php } ?>
+<?php if(!$items) { ?>
+<tr><td class="order-items-empty" colspan="4">No items found for this order.</td></tr>
+<?php } ?>
 </tbody>
 </table>
 </section>
 
-<div class="order-information-grid"><!-- Delivery and payment information columns -->
-<section class="order-information-panel" aria-labelledby="delivery-information-heading">
-<p class="checkout-step-label">FULFILMENT</p>
-<h3 id="delivery-information-heading">Delivery Information</h3>
+<div class="order-information-grid"><!-- Fulfilment and payment information columns -->
+<section class="order-information-panel" aria-labelledby="fulfilment-information-heading">
+<h3 id="fulfilment-information-heading">Fulfilment Information</h3>
 <dl>
 <div><dt>Method</dt><dd><?php echo $order["order_delivery"]==="Yes" ? "Delivery" : "Pickup"; ?></dd></div>
 <div><dt>Customer</dt><dd><?php echo order_details_html($order["customer_name"]); ?></dd></div>
@@ -302,7 +297,6 @@ if($show_order_success)
 </section>
 
 <section class="order-information-panel" aria-labelledby="payment-information-heading">
-<p class="checkout-step-label">PAYMENT</p>
 <h3 id="payment-information-heading">Payment Information</h3>
 <dl>
 <div><dt>Method</dt><dd><?php echo order_details_html($payment_method); ?></dd></div>
@@ -329,10 +323,9 @@ if($show_order_success)
 <a class="payment-secondary-link" href="order_history.php">Back to Order History</a>
 <a class="payment-secondary-link" href="category.php">Order Again</a>
 </div>
-</article>
-
 <?php } ?>
 
+</article>
 </main>
 
 <?php easyorder_render_customer_footer(isset($_SESSION["customer_id"])); ?>

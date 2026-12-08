@@ -2,6 +2,7 @@
 include("dataconnection.php");
 require_once(__DIR__."/customer_navigation.php");
 require_once("product_catalog_helpers.php");
+require_once(__DIR__."/product_review_helpers.php");
 
 if(!isset($_SESSION["customer_id"]))
 {
@@ -59,6 +60,26 @@ while($product = mysqli_fetch_assoc($product_result))
 }
 mysqli_stmt_close($product_stmt);
 
+$customer_id = (int)$_SESSION["customer_id"];
+$review_product = $_GET["reviews"] ?? "";
+if($_SERVER["REQUEST_METHOD"]==="POST" && isset($_POST["submit_product_review"]))
+{
+	if(!is_string($review_product) || !in_array($review_product,array_column($products,"product_id"),true))
+	{
+		http_response_code(404);
+		exit("This item is no longer available for review.");
+	}
+	$_SESSION["product_review_feedback"] = product_reviews_submit($connect,$customer_id,$review_product);
+	header("Location: ".product_reviews_menu_url("category.php",$selected_category,$search_term,$review_product),true,303);
+	exit();
+}
+$reviews = product_reviews_menu_data($connect,$products,$customer_id);
+$review_feedback = $_SESSION["product_review_feedback"] ?? null;
+unset($_SESSION["product_review_feedback"]);
+if($reviews["selected"] && $reviews["available"] && empty($_SESSION["product_review_token"]))
+{
+	$_SESSION["product_review_token"] = bin2hex(random_bytes(32));
+}
 
 $result_label = "All menu items";
 if($selected_category!=="")
@@ -77,8 +98,8 @@ if($selected_category!=="")
 <title>Menu</title>
 <link rel="stylesheet" href="public.css?v=20261024-shell1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@600&amp;display=swap">
-<link rel="stylesheet" href="customer.css?v=20261029-menu-label1">
-<script src="customer.js?v=20261028-menu-cart2" defer></script>
+<link rel="stylesheet" href="customer.css?v=20261208-review-controls">
+<script src="customer.js?v=20261208-review-dialog" defer></script>
 </head>
 
 <body>
@@ -149,6 +170,7 @@ if($search_term!=="")
 <h2 id="customer-menu-results-title"><?php echo catalog_h($result_label); ?></h2>
 <p><?php echo count($products); ?> item<?php echo count($products)===1 ? "" : "s"; ?> found<?php echo $search_term!=="" ? " for “".catalog_h($search_term)."”" : ""; ?>.</p>
 </div>
+<?php product_reviews_panel($reviews,"category.php",$selected_category,$search_term,$_SESSION["product_review_token"] ?? null,$review_feedback); ?>
 
 <?php if(count($products)>0) { ?>
 <section class="eo-menu-products" aria-label="Menu products">
@@ -162,6 +184,7 @@ if($search_term!=="")
 <p class="eo-menu-food-category"><?php echo catalog_h($product["product_category"]); ?></p>
 <h3><?php echo catalog_h($product["product_name"]); ?></h3>
 <p class="eo-menu-food-description"><?php echo catalog_h($product["product_desc"]); ?></p>
+<?php product_reviews_card_link($reviews,$product,"category.php",$selected_category,$search_term); ?>
 <div class="food-card-bottom">
 <p class="eo-menu-food-price">RM <?php echo number_format((float)$product["product_price"],2); ?></p>
 <div class="catalog-product-actions">

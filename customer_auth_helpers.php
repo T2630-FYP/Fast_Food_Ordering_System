@@ -4,7 +4,7 @@
 function easyorder_customer_return_location($page,$query=array())
 {
 	$pages = array(
-		"category.php" => array("category","search"),
+		"category.php" => array("category","search","reviews"),
 		"cart.php" => array(),
 		"checkout.php" => array(),
 		"payment.php" => array("order_id","draft"),

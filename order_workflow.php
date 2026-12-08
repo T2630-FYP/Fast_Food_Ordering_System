@@ -34,6 +34,36 @@ function easyorder_can_confirm_cash($order)
         && $order["payment_status"]==="Pending" && $order["order_status"]!=="Cancelled";
 }
 
+function easyorder_delivery_area()
+{
+    return array(
+        "city" => "Johor Bahru",
+        "state" => "Johor",
+        "postcode" => "81100",
+        "locality_pattern" => '\bMount[\s-]+Austin(?=\s*(?:[,.;]|$))',
+        "message" => "Delivery is available only in Mount Austin, Johor Bahru (81100). Enter a Mount Austin address or choose Pickup."
+    );
+}
+
+function easyorder_delivery_area_matches($address,$city,$state,$postcode)
+{
+    $area = easyorder_delivery_area();
+    $city = preg_replace('/\s+/'," ",trim($city));
+
+    return $postcode===$area["postcode"]
+        && strcasecmp($city,$area["city"])===0
+        && strcasecmp($state,$area["state"])===0
+        && preg_match('~'.$area["locality_pattern"].'~i',trim($address))===1;
+}
+
+// Card drafts store the combined street, postcode city, state string.
+function easyorder_delivery_address_is_covered($address)
+{
+    return is_string($address)
+        && preg_match('/\A(.+),\s*([0-9]{5})\s+([^,]+),\s*([^,]+)\z/s',$address,$parts)===1
+        && easyorder_delivery_area_matches($parts[1],$parts[3],trim($parts[4]),$parts[2]);
+}
+
 // Bind every value, fail the whole transaction if a statement cannot execute.
 function easyorder_order_query($db,$sql,$types="",$values=array())
 {
@@ -49,6 +79,38 @@ function easyorder_order_query($db,$sql,$types="",$values=array())
         return array("rows"=>$rows,"affected"=>mysqli_stmt_affected_rows($stmt));
     }
     finally { mysqli_stmt_close($stmt); }
+}
+
+// Run once after a new order commits. Mail failure must not change the order outcome.
+function easyorder_notify_new_order($db,$order_id,$customer,$payment_status)
+{
+    try
+    {
+        require_once(__DIR__."/email_helpers.php");
+        $result = easyorder_order_query($db,
+            "SELECT o.order_id,o.order_total,o.payment_method,o.order_delivery,o.order_address,c.customer_name,c.customer_email
+             FROM orders o INNER JOIN customer c ON c.customer_id=o.order_customer
+             WHERE o.order_id=? AND o.order_customer=? AND o.order_isDelete=0",
+            "ii",array($order_id,$customer));
+        if($result["rows"])
+        {
+            $order = $result["rows"][0];
+            $order["payment_status"] = $payment_status;
+            $items = easyorder_order_query($db,
+                "SELECT item_name,item_price,item_qty,item_subtotal FROM order_items WHERE item_order=? ORDER BY item_id",
+                "i",array($order_id));
+            if(easyorder_send_order_confirmation_email($order,$items["rows"]))
+            {
+                error_log("EasyOrder confirmation email accepted by PHP mail for order #".(int)$order_id.".");
+                return;
+            }
+        }
+    }
+    catch(Throwable $error)
+    {
+        // Avoid logging customer data or the mail transport's credentials.
+    }
+    error_log("EasyOrder could not send the confirmation email for order #".(int)$order_id.".");
 }
 
 // Pending checkout data stays on the server, outside the database tables.
@@ -182,6 +244,10 @@ function easyorder_card_draft_finish($db,$key,$customer,$cancel)
         $rewards=$data["rewards"];
         $delivery=$data["delivery"];
         $address=$data["address"];
+        if(!$cancel && $delivery==="Yes" && !easyorder_delivery_address_is_covered($address))
+        {
+            throw new RuntimeException(easyorder_delivery_area()["message"]);
+        }
         $subtotal=0.00;
         foreach($products as $item) $subtotal+=(float)$item["product_price"]*(int)$item["cart_qty"];
         $pricing=easyorder_order_pricing($subtotal,$delivery);
@@ -247,12 +313,19 @@ function easyorder_card_draft_finish($db,$key,$customer,$cancel)
             easyorder_order_query($db,"UPDATE customer SET customer_points=customer_points+? WHERE customer_id=?","ii",array($points,$customer));
             easyorder_order_query($db,"DELETE FROM cart WHERE cart_customer=?","i",array($customer));
         }
-        mysqli_commit($db);
-        return array("order_id"=>$order_id,"payment_status"=>$payment_status);
+        if(!mysqli_commit($db))
+        {
+            throw new RuntimeException("The order could not be saved. Please try again.");
+        }
     }
     catch(Throwable $error)
     {
         mysqli_rollback($db);
         throw $error;
     }
+    if(!$cancel)
+    {
+        easyorder_notify_new_order($db,$order_id,$customer,$payment_status);
+    }
+    return array("order_id"=>$order_id,"payment_status"=>$payment_status);
 }

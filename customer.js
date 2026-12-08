@@ -337,13 +337,19 @@
     }
 
 
-    function saveQuantity(form, number) {
+    function saveQuantity(form, value) {
         const input = form.querySelector('[name="qty"]');
-        if (uncertain || !Number.isFinite(number) || !Number.isInteger(number)) {
-            input.value = input.defaultValue;
+        if (uncertain) return;
+        const next = Number(value);
+        const belowMinimum = !/^[0-9]+$/.test(String(value)) || next < Number(input.min);
+        if (belowMinimum || next > Number(input.max)) {
+            input.value = String(queue.get(productId(form)) ?? input.defaultValue);
+            setBounds(form);
+            const message = belowMinimum ? "Enter a whole number of at least 1."
+                : "Only " + input.max + " are available.";
+            notify("error", "Invalid quantity", message, input);
             return;
         }
-        const next = Math.max(Number(input.min), Math.min(Number(input.max), number));
         lastProductId = productId(form);
         input.value = String(next);
         setBounds(form);
@@ -366,8 +372,7 @@
     root.addEventListener("change", function (event) {
         const input = event.target.closest('.eo-cart-qty-form input[name="qty"]');
         if (!input) return;
-        if (input.value.trim() === "") input.value = input.defaultValue;
-        else saveQuantity(input.form, Number(input.value));
+        saveQuantity(input.form, input.value);
     });
     root.addEventListener("submit", function (event) {
         if (event.defaultPrevented) return;
@@ -384,7 +389,7 @@
         }
         if (canUpdate) {
             event.preventDefault();
-            saveQuantity(form, Number(form.querySelector('[name="qty"]').value));
+            saveQuantity(form, form.querySelector('[name="qty"]').value);
         } else {
             busy = true;
             root.setAttribute("aria-busy", "true");
@@ -396,6 +401,54 @@
         if (event.persisted) window.location.reload();
     });
     enhance();
+})();
+
+// ===== SIMULATED CARD PAYMENT =====
+(function () {
+    "use strict";
+    const form = document.getElementById("payment-form");
+    if (!form) return;
+
+    const cardNumber = form.elements.card_number;
+    const expiry = form.elements.expiry;
+    const cvv = form.elements.cvv;
+    const payButton = document.getElementById("pay-now");
+
+    cardNumber.addEventListener("input", () => {
+        if (!/^[0-9 ]+$/.test(cardNumber.value)) return;
+        const digits = cardNumber.value.replace(/ /g, "").slice(0, 16);
+        cardNumber.value = digits.replace(/[0-9]{4}(?=[0-9])/g, "$& ");
+    });
+
+    expiry.addEventListener("input", () => {
+        expiry.setCustomValidity("");
+        if (/^(?:[0-9]*|[0-9]{2}\/[0-9]*)$/.test(expiry.value)) {
+            const digits = expiry.value.replace("/", "").slice(0, 4);
+            if (digits.length > 2) expiry.value = digits.slice(0, 2) + "/" + digits.slice(2);
+        }
+    });
+
+    cvv.addEventListener("input", () => {
+        cvv.value = cvv.value.replace(/\D/g, "").slice(0, 4);
+    });
+
+    form.addEventListener("submit", event => {
+        if (event.submitter?.name === "cancel_payment") return;
+
+        const [month, year] = expiry.value.split("/").map(Number);
+        if ((2000 + year) * 100 + month < Number(expiry.dataset.currentPeriod)) {
+            event.preventDefault();
+            expiry.setCustomValidity("This card has expired. Please use another card.");
+            expiry.reportValidity();
+            return;
+        }
+
+        // Let the browser capture the clicked button before it is disabled.
+        window.setTimeout(() => {
+            payButton.disabled = true;
+            payButton.textContent = "Processing Payment...";
+        }, 0);
+    });
 })();
 
 
@@ -1238,26 +1291,33 @@
     const buttonLabel = document.getElementById('eo-checkout-button-label');
     const submitButton = document.getElementById('eo-checkout-submit');
     const feedback = document.getElementById('eo-checkout-feedback');
+    const addressFeedback = document.getElementById('eo-checkout-address-feedback');
     const addressFields = [
         document.getElementById('eo-delivery-address'),
         document.getElementById('eo-delivery-city'),
         document.getElementById('eo-delivery-state'),
         document.getElementById('eo-delivery-postcode')
     ];
+    const [address, city, state, postcode] = addressFields;
+    const deliveryAreaRule = JSON.parse(deliveryArea.dataset.deliveryArea);
+    const locality = new RegExp(deliveryAreaRule.locality_pattern, 'i');
+    const normalizeLocation = value => value.trim().replace(/\s+/g, ' ').toLowerCase();
     let isSubmitting = false;
     const money = amount => 'RM ' + amount.toFixed(2);
     const selected = name => {
         const input = form.querySelector('input[name="' + name + '"]:checked');
         return input ? input.value : '';
     };
-    const showError = (message, element) => {
-        feedback.textContent = message;
-        feedback.hidden = false;
+    const showError = (message, element, target = feedback) => {
+        target.textContent = message;
+        target.hidden = false;
         if (element) element.focus();
     };
     const clearError = () => {
-        feedback.textContent = '';
-        feedback.hidden = true;
+        for (const target of [feedback, addressFeedback]) {
+            target.textContent = '';
+            target.hidden = true;
+        }
     };
 
     function refresh() {
@@ -1298,14 +1358,21 @@
             for (const field of addressFields) {
                 if (!field.value.trim()) {
                     event.preventDefault();
-                    showError('Please complete all delivery address fields.', field);
+                    showError('Please complete all delivery address fields.', field, addressFeedback);
                     return;
                 }
             }
-            const postcode = document.getElementById('eo-delivery-postcode');
             if (!/^\d{5}$/.test(postcode.value.trim())) {
                 event.preventDefault();
-                showError('Please enter a valid 5-digit postcode.', postcode);
+                showError('Please enter a valid 5-digit postcode.', postcode, addressFeedback);
+                return;
+            }
+            if (!locality.test(address.value.trim()) ||
+                postcode.value.trim() !== deliveryAreaRule.postcode ||
+                normalizeLocation(city.value) !== normalizeLocation(deliveryAreaRule.city) ||
+                normalizeLocation(state.value) !== normalizeLocation(deliveryAreaRule.state)) {
+                event.preventDefault();
+                showError(deliveryAreaRule.message, address, addressFeedback);
                 return;
             }
         }
@@ -1327,6 +1394,111 @@
     });
     window.addEventListener('pagehide', () => { walletPin.value = ''; });
     refresh();
+})();
+
+// ===== PRODUCT REVIEWS =====
+(function () {
+    const menu = document.querySelector('.eo-customer-menu .eo-menu, .eo-guest-menu .eo-menu');
+    if (!menu || typeof HTMLDialogElement === 'undefined' || !HTMLDialogElement.prototype.showModal) return;
+
+    let dialog = null;
+    let loading = false;
+    const cardLink = (root, product) => [...root.querySelectorAll('[data-review-open]')]
+        .find(link => link.dataset.reviewOpen === product);
+
+    function showReview(panel) {
+        dialog = panel;
+        panel.removeAttribute('open');
+        panel.addEventListener('close', () => {
+            if (new URL(location.href).searchParams.has('reviews')) {
+                history.replaceState(history.state, '', panel.querySelector('[data-review-close]').href);
+            }
+            panel.remove();
+            dialog = null;
+            cardLink(menu, panel.dataset.reviewProduct)?.focus({ preventScroll: true });
+        }, { once: true });
+        panel.showModal();
+        panel.querySelector('h2').focus({ preventScroll: true });
+    }
+
+    async function loadReview(url, formData) {
+        const previous = dialog;
+        const response = await fetch(url, formData ? { method: 'POST', body: formData } : { cache: 'no-store' });
+        if (!response.ok) throw new Error('Review page unavailable');
+        if (dialog !== previous) return;
+        const incoming = new DOMParser().parseFromString(await response.text(), 'text/html');
+        if (dialog !== previous) return;
+        const panel = incoming.querySelector('dialog[data-review-product]');
+        if (!panel) {
+            location.assign(response.url);
+            return;
+        }
+
+        const oldLink = cardLink(menu, panel.dataset.reviewProduct);
+        const newLink = cardLink(incoming, panel.dataset.reviewProduct);
+        if (oldLink && newLink) oldLink.replaceWith(newLink);
+        if (previous) {
+            previous.replaceChildren(...panel.childNodes);
+            const feedback = previous.querySelector('.eo-review-feedback');
+            const focus = feedback || previous.querySelector('h2');
+            focus.tabIndex = -1;
+            focus.focus({ preventScroll: true });
+        } else {
+            menu.append(panel);
+            showReview(panel);
+        }
+    }
+
+    menu.addEventListener('click', async event => {
+        const link = event.target.closest('a[data-review-open], a[data-review-close], a[data-review-page]');
+        if (!link || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey ||
+            event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        if (link.hasAttribute('data-review-close')) {
+            dialog?.close();
+            return;
+        }
+        if (loading) return;
+        loading = true;
+        try {
+            await loadReview(link.href);
+        } catch {
+            location.assign(link.href);
+        } finally {
+            loading = false;
+        }
+    });
+
+    menu.addEventListener('submit', async event => {
+        const form = event.target;
+        if (!dialog?.contains(form) || !form.matches('.eo-review-form') || !event.submitter) return;
+        event.preventDefault();
+        if (loading) return;
+        loading = true;
+        const submit = event.submitter;
+        const data = new FormData(form, submit);
+        submit.disabled = true;
+        try {
+            await loadReview(form.action, data);
+        } catch {
+            if (form.isConnected) {
+                let feedback = form.querySelector('.eo-review-submit-error');
+                if (!feedback) {
+                    feedback = document.createElement('p');
+                    feedback.className = 'eo-review-feedback eo-review-submit-error';
+                    feedback.setAttribute('role', 'alert');
+                    form.prepend(feedback);
+                }
+                feedback.textContent = 'The review result could not be loaded. Reopen reviews to check whether it was posted.';
+            }
+        } finally {
+            loading = false;
+            submit.disabled = false;
+        }
+    });
+
+    const requested = menu.querySelector('dialog[data-review-product]');
+    if (requested) showReview(requested);
 })();
 
 // ===== CUSTOMER ORDER HISTORY DATE FILTER =====
