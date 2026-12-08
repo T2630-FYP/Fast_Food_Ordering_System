@@ -41,6 +41,8 @@ if ($_SERVER['REQUEST_METHOD']==='POST' && isset($_POST['sendbtn'])) {
     foreach ($form as $key=>$value) {
         $form[$key] = isset($_POST[$key]) && is_string($_POST[$key]) ? trim($_POST[$key]) : '';
     }
+    // HTML forms submit textarea line breaks as CRLF, even though the field counts them as one character.
+    $form['cust_message'] = str_replace(array("\r\n", "\r"), "\n", $form['cust_message']);
     $token = $_POST['contact_token'] ?? '';
     if (!is_string($token) || !hash_equals($_SESSION['contact_csrf'], $token)) {
         $errors['general'] = 'Your session has expired. Please refresh and try again.';
@@ -54,7 +56,7 @@ if ($_SERVER['REQUEST_METHOD']==='POST' && isset($_POST['sendbtn'])) {
     if (!in_array($form['subject'], $subjects, true)) {
         $errors['subject'] = 'Please select a subject.';
     }
-    if ($form['cust_message']==='' || strlen($form['cust_message'])>5000) {
+    if (preg_match('/\A.{1,5000}\z/su', $form['cust_message'])!==1) {
         $errors['cust_message'] = 'Please enter your message using up to 5,000 characters.';
     }
     if (count($errors)===0) {
