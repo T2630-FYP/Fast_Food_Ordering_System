@@ -111,8 +111,7 @@ function easyorder_admin_require_super_admin()
 	easyorder_admin_require_permission("staff");
 }
 
-// Creation, status changes, editing and permanent removal share this lock.
-// The lock also serializes inserts when all three Admin places were vacant.
+// Staff changes share this lock, including ID allocation during account creation.
 function easyorder_admin_staff_transaction($connect,$operation)
 {
 	$lock = mysqli_query($connect,"SELECT GET_LOCK('easyorder.staff.roles.v3',10) AS acquired");
@@ -125,20 +124,17 @@ function easyorder_admin_staff_transaction($connect,$operation)
 		$transaction = true;
 		$result = mysqli_query($connect,"SELECT staff_id,staff_role,staff_isDelete FROM staff ORDER BY staff_id FOR UPDATE");
 		if(!$result) throw new RuntimeException("Staff accounts could not be checked.");
-		$context = array("rows"=>array(),"active_super_admins"=>0,"active_admins"=>0);
+		$context = array("rows"=>array());
+		$active_super_admins = 0;
 		while($row = mysqli_fetch_assoc($result))
 		{
 			if(!easyorder_admin_valid_role($row["staff_role"])) throw new RuntimeException("Staff role migration must be completed first.");
 			$context["rows"][(string)$row["staff_id"]] = $row;
-			if((int)$row["staff_isDelete"]===0)
-			{
-				if($row["staff_role"]==="Super Admin") $context["active_super_admins"]++;
-				else $context["active_admins"]++;
-			}
+			if((int)$row["staff_isDelete"]===0 && $row["staff_role"]==="Super Admin") $active_super_admins++;
 		}
 		$actor = $context["rows"][(string)($_SESSION["admin_id"] ?? "")] ?? null;
 		if(!$actor || (int)$actor["staff_isDelete"]!==0 || $actor["staff_role"]!=="Super Admin") throw new RuntimeException("Only a current Super Admin can change staff accounts.");
-		if($context["active_super_admins"]!==1 || $context["active_admins"]>3) throw new RuntimeException("Staff account limits need to be reviewed before making changes.");
+		if($active_super_admins!==1) throw new RuntimeException("Exactly one Super Admin must be active before changing staff accounts.");
 		$value = $operation($context);
 		if(!mysqli_commit($connect)) throw new RuntimeException("The staff change could not be saved.");
 		$transaction = false;

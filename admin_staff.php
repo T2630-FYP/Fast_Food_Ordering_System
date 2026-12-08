@@ -72,8 +72,6 @@ if($_SERVER["REQUEST_METHOD"]==="POST")
 				if(!$target) throw new RuntimeException("The selected staff account is no longer available.");
 				if($staff_id===$current_staff_id || $target["staff_role"]!=="Admin")
 					throw new RuntimeException("The signed-in Super Admin must remain Active.");
-				if($staff_status==="Active" && (int)$target["staff_isDelete"]===1 && $context["active_admins"]>=3)
-					throw new RuntimeException("All 3 Active Admin places are occupied. Set another Admin Inactive before activating this account.");
 				// Status management never writes another employee's personal details.
 				easyorder_admin_account_query($connect,"UPDATE staff SET staff_isDelete=? WHERE staff_id=?","is",array($staff_status==="Active" ? 0 : 1,$staff_id));
 			});
@@ -108,9 +106,8 @@ if($_SERVER["REQUEST_METHOD"]==="POST")
 			admin_staff_redirect("error","The password and confirmation do not match.",$editor_location);
 		try
 		{
-			easyorder_admin_staff_transaction($connect,function($context) use ($connect,$staff_name,$staff_role,$staff_email,$staff_phone,$staff_password)
+			easyorder_admin_staff_transaction($connect,function() use ($connect,$staff_name,$staff_role,$staff_email,$staff_phone,$staff_password)
 			{
-				if($context["active_admins"]>=3) throw new RuntimeException("All 3 Admin places are occupied. Add an Admin only when a place is available.");
 				$staff_id = easyorder_admin_next_id($connect,"staff");
 				$duplicates = easyorder_admin_account_query($connect,"SELECT staff_id FROM staff WHERE staff_email=? LIMIT 1","s",array($staff_email));
 				if($duplicates["rows"]) throw new RuntimeException("This staff email is already registered.");
