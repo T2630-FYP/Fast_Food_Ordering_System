@@ -78,7 +78,7 @@ if($_SERVER["REQUEST_METHOD"]==="POST")
 		{
 			admin_product_redirect("error","Please complete the product name and description within their character limits.");
 		}
-		if($product_price===false || $product_price<0.01 || $product_price>999.99 || $product_stock===false)
+		if($product_price===false || $product_price<0.01 || $product_price>999.99 || round($product_price,2)!==$product_price || $product_stock===false)
 		{
 			admin_product_redirect("error","Please enter a valid price and stock quantity.");
 		}
