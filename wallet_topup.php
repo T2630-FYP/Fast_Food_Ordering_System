@@ -34,16 +34,25 @@ if($_SERVER["REQUEST_METHOD"]==="POST" && isset($_POST["topup_wallet"]))
 	$valid_token = $submitted_token!=="" && $stored_token!=="" && hash_equals($stored_token,$submitted_token);
 	unset($_SESSION["wallet_topup_token"]);
 
-	$amount_value = trim((string)($_POST["topup_amount"] ?? ""));
+	$amount_input = $_POST["topup_amount"] ?? "";
+	$amount_value = is_string($amount_input) ? trim($amount_input) : "";
+	$valid_amount_format = preg_match('/\A[0-9]+(?:\.[0-9]{1,2})?\z/',$amount_value)===1;
+	$amount = $valid_amount_format ? (float)$amount_value : 0.00;
 	$cardholder = trim((string)($_POST["cardholder"] ?? ""));
-	$card_number = preg_replace("/\D/","",(string)($_POST["card_number"] ?? ""));
-	$expiry = trim((string)($_POST["expiry"] ?? ""));
+	$card_input = $_POST["card_number"] ?? "";
+	$card_number = is_string($card_input) && preg_match('/\A[0-9](?: ?[0-9]){12,18}\z/',$card_input)
+		? str_replace(" ","",$card_input) : "";
+	$expiry_input = $_POST["expiry"] ?? "";
+	$expiry = is_string($expiry_input) ? trim($expiry_input) : "";
 	$cvv = trim((string)($_POST["cvv"] ?? ""));
-	$amount = is_numeric($amount_value) ? round((float)$amount_value,2) : 0.00;
 
 	if(!$valid_token)
 	{
 		$topup_error = "This top-up request was already submitted or has expired. Please try again.";
+	}
+	else if(!$valid_amount_format)
+	{
+		$topup_error = "Enter an amount with up to two decimal places.";
 	}
 	else if($amount<1 || $amount>1000)
 	{
@@ -53,11 +62,11 @@ if($_SERVER["REQUEST_METHOD"]==="POST" && isset($_POST["topup_wallet"]))
 	{
 		$topup_error = "Please enter the cardholder name shown on the card.";
 	}
-	else if(strlen($card_number)<13 || strlen($card_number)>19)
+	else if($card_number==="")
 	{
 		$topup_error = "Please enter a card number with 13 to 19 digits.";
 	}
-	else if(!preg_match("/^(0[1-9]|1[0-2])\/(\d{2})$/",$expiry,$expiry_parts))
+	else if(!preg_match('/\A(0[1-9]|1[0-2])\/([0-9]{2})\z/',$expiry,$expiry_parts))
 	{
 		$topup_error = "Please enter a valid expiry date in MM/YY format.";
 	}
@@ -165,7 +174,7 @@ if($_SERVER["REQUEST_METHOD"]==="POST" && isset($_POST["topup_wallet"]))
 	}
 
 	// Remove sensitive card values before the response is rendered.
-	$card_number = $expiry = $cvv = "";
+	$card_input = $card_number = $expiry_input = $expiry = $cvv = "";
 }
 
 if(!isset($_SESSION["wallet_topup_token"]))
@@ -221,7 +230,7 @@ $wallet = easyorder_wallet_load($connect,$mid);
 <div class="eo-field"><label for="cardholder">Cardholder Name</label><input id="cardholder" type="text" name="cardholder" maxlength="60" value="<?php echo easyorder_wallet_html($cardholder); ?>" required autocomplete="cc-name" placeholder="Your full name"></div>
 <div class="eo-field"><label for="card-number">Card Number</label><input id="card-number" type="text" name="card_number" inputmode="numeric" maxlength="23" pattern="[0-9](?: ?[0-9]){12,18}" title="Enter 13 to 19 digits." required autocomplete="off" placeholder="4966 2312 3456 7890" aria-describedby="eo-topup-card-hint"><small class="eo-field-hint" id="eo-topup-card-hint">Enter a card number with 13 to 19 digits.</small></div>
 <div class="eo-field-row">
-<div class="eo-field"><label for="expiry">Expiry (MM/YY)</label><input id="expiry" type="text" name="expiry" inputmode="numeric" maxlength="5" required autocomplete="off" placeholder="12/30"></div>
+<div class="eo-field"><label for="expiry">Expiry (MM/YY)</label><input id="expiry" type="text" name="expiry" inputmode="numeric" maxlength="5" pattern="(0[1-9]|1[0-2])/[0-9]{2}" title="Enter the expiry date in MM/YY format." required autocomplete="off" placeholder="12/30"></div>
 <div class="eo-field"><label for="cvv">CVV</label><input id="cvv" type="password" name="cvv" inputmode="numeric" minlength="3" maxlength="3" pattern="[0-9]{3}" title="Enter a 3-digit CVV." required autocomplete="off" placeholder="123"></div>
 </div>
 </div>
@@ -233,12 +242,25 @@ $wallet = easyorder_wallet_load($connect,$mid);
 
 <script>
 (function(){
-	// Formatting is visual only; the server repeats every validation rule.
+	const amount=document.getElementById("topup-amount");
 	const card=document.getElementById("card-number");
 	const expiry=document.getElementById("expiry");
 	const cvv=document.getElementById("cvv");
-	card.addEventListener("input",function(){ this.value=this.value.replace(/\D/g,"").slice(0,19).replace(/(.{4})/g,"$1 ").trim(); });
-	expiry.addEventListener("input",function(){ const digits=this.value.replace(/\D/g,"").slice(0,4); this.value=digits.length>2 ? digits.slice(0,2)+"/"+digits.slice(2) : digits; });
+	amount.addEventListener("input",function(){
+		const valid=this.value==="" || /^[0-9]+(?:\.[0-9]{1,2})?$/.test(this.value);
+		this.setCustomValidity(valid ? "" : "Enter an amount with up to two decimal places.");
+	});
+	// Format recognizable values while leaving invalid characters for validation.
+	card.addEventListener("input",function(){
+		if(!/^[0-9 ]+$/.test(this.value)) return;
+		const digits=this.value.replace(/ /g,"").slice(0,19);
+		this.value=digits.replace(/[0-9]{4}(?=[0-9])/g,"$& ");
+	});
+	expiry.addEventListener("input",function(){
+		if(!/^(?:[0-9]*|[0-9]{2}\/[0-9]*)$/.test(this.value)) return;
+		const digits=this.value.replace("/","").slice(0,4);
+		if(digits.length>2) this.value=digits.slice(0,2)+"/"+digits.slice(2);
+	});
 	cvv.addEventListener("input",function(){ this.value=this.value.replace(/\D/g,"").slice(0,3); });
 })();
 </script>
