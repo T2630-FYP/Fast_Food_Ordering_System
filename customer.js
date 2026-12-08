@@ -337,13 +337,19 @@
     }
 
 
-    function saveQuantity(form, number) {
+    function saveQuantity(form, value) {
         const input = form.querySelector('[name="qty"]');
-        if (uncertain || !Number.isFinite(number) || !Number.isInteger(number)) {
-            input.value = input.defaultValue;
+        if (uncertain) return;
+        const next = Number(value);
+        const belowMinimum = !/^[0-9]+$/.test(String(value)) || next < Number(input.min);
+        if (belowMinimum || next > Number(input.max)) {
+            input.value = String(queue.get(productId(form)) ?? input.defaultValue);
+            setBounds(form);
+            const message = belowMinimum ? "Enter a whole number of at least 1."
+                : "Only " + input.max + " are available.";
+            notify("error", "Invalid quantity", message, input);
             return;
         }
-        const next = Math.max(Number(input.min), Math.min(Number(input.max), number));
         lastProductId = productId(form);
         input.value = String(next);
         setBounds(form);
@@ -366,8 +372,7 @@
     root.addEventListener("change", function (event) {
         const input = event.target.closest('.eo-cart-qty-form input[name="qty"]');
         if (!input) return;
-        if (input.value.trim() === "") input.value = input.defaultValue;
-        else saveQuantity(input.form, Number(input.value));
+        saveQuantity(input.form, input.value);
     });
     root.addEventListener("submit", function (event) {
         if (event.defaultPrevented) return;
@@ -384,7 +389,7 @@
         }
         if (canUpdate) {
             event.preventDefault();
-            saveQuantity(form, Number(form.querySelector('[name="qty"]').value));
+            saveQuantity(form, form.querySelector('[name="qty"]').value);
         } else {
             busy = true;
             root.setAttribute("aria-busy", "true");
@@ -396,6 +401,54 @@
         if (event.persisted) window.location.reload();
     });
     enhance();
+})();
+
+// ===== SIMULATED CARD PAYMENT =====
+(function () {
+    "use strict";
+    const form = document.getElementById("payment-form");
+    if (!form) return;
+
+    const cardNumber = form.elements.card_number;
+    const expiry = form.elements.expiry;
+    const cvv = form.elements.cvv;
+    const payButton = document.getElementById("pay-now");
+
+    cardNumber.addEventListener("input", () => {
+        if (!/^[0-9 ]+$/.test(cardNumber.value)) return;
+        const digits = cardNumber.value.replace(/ /g, "").slice(0, 16);
+        cardNumber.value = digits.replace(/[0-9]{4}(?=[0-9])/g, "$& ");
+    });
+
+    expiry.addEventListener("input", () => {
+        expiry.setCustomValidity("");
+        if (/^(?:[0-9]*|[0-9]{2}\/[0-9]*)$/.test(expiry.value)) {
+            const digits = expiry.value.replace("/", "").slice(0, 4);
+            if (digits.length > 2) expiry.value = digits.slice(0, 2) + "/" + digits.slice(2);
+        }
+    });
+
+    cvv.addEventListener("input", () => {
+        cvv.value = cvv.value.replace(/\D/g, "").slice(0, 4);
+    });
+
+    form.addEventListener("submit", event => {
+        if (event.submitter?.name === "cancel_payment") return;
+
+        const [month, year] = expiry.value.split("/").map(Number);
+        if ((2000 + year) * 100 + month < Number(expiry.dataset.currentPeriod)) {
+            event.preventDefault();
+            expiry.setCustomValidity("This card has expired. Please use another card.");
+            expiry.reportValidity();
+            return;
+        }
+
+        // Let the browser capture the clicked button before it is disabled.
+        window.setTimeout(() => {
+            payButton.disabled = true;
+            payButton.textContent = "Processing Payment...";
+        }, 0);
+    });
 })();
 
 
