@@ -667,6 +667,18 @@ CREATE TABLE IF NOT EXISTS product_review (
   CONSTRAINT fk_product_review_customer FOREIGN KEY (review_customer) REFERENCES customer (customer_id) ON DELETE CASCADE ON UPDATE CASCADE,
   CONSTRAINT fk_product_review_product FOREIGN KEY (review_product) REFERENCES product (product_id) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS order_confirmation_queue (
+  order_id int(11) NOT NULL,
+  payment_status enum('Pending','Paid') NOT NULL,
+  state enum('Pending','Sending','Sent','Failed') NOT NULL DEFAULT 'Pending',
+  attempts tinyint unsigned NOT NULL DEFAULT 0,
+  available_at datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (order_id),
+  KEY idx_order_confirmation_ready (state,available_at,order_id),
+  CONSTRAINT fk_order_confirmation_order FOREIGN KEY (order_id) REFERENCES orders (order_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 COMMIT;
 
 /*!40101 SET CHARACTER_SET_CLIENT=@OLD_CHARACTER_SET_CLIENT */;

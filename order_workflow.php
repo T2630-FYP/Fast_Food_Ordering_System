@@ -81,7 +81,25 @@ function easyorder_order_query($db,$sql,$types="",$values=array())
     finally { mysqli_stmt_close($stmt); }
 }
 
-// Run once after a new order commits. Mail failure must not change the order outcome.
+function easyorder_order_confirmation_queue_exists($db)
+{
+    $result=easyorder_order_query($db,
+        "SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='order_confirmation_queue'");
+    return !empty($result["rows"]);
+}
+
+// Call within the order transaction so an order and its confirmation job commit together.
+function easyorder_queue_order_confirmation($db,$order_id,$payment_status)
+{
+    // Installations that have not applied the queue schema still use synchronous delivery.
+    if(!easyorder_order_confirmation_queue_exists($db)) return false;
+    easyorder_order_query($db,
+        "INSERT INTO order_confirmation_queue(order_id,payment_status) VALUES(?,?) ON DUPLICATE KEY UPDATE order_id=VALUES(order_id)",
+        "is",array($order_id,$payment_status));
+    return true;
+}
+
+// Send only after the order has committed.
 function easyorder_notify_new_order($db,$order_id,$customer,$payment_status)
 {
     try
@@ -102,7 +120,7 @@ function easyorder_notify_new_order($db,$order_id,$customer,$payment_status)
             if(easyorder_send_order_confirmation_email($order,$items["rows"]))
             {
                 error_log("EasyOrder confirmation email accepted by PHP mail for order #".(int)$order_id.".");
-                return;
+                return true;
             }
         }
     }
@@ -111,6 +129,7 @@ function easyorder_notify_new_order($db,$order_id,$customer,$payment_status)
         // Avoid logging customer data or the mail transport's credentials.
     }
     error_log("EasyOrder could not send the confirmation email for order #".(int)$order_id.".");
+    return false;
 }
 
 // Pending checkout data stays on the server, outside the database tables.
@@ -224,6 +243,7 @@ function easyorder_card_draft_customer_has_pending($db,$customer)
 function easyorder_card_draft_finish($db,$key,$customer,$cancel)
 {
     if(!mysqli_begin_transaction($db)) throw new RuntimeException("The order transaction could not be started.");
+    $email_queued=false;
     try
     {
         // All cart/order writers lock the customer first, including different tabs.
@@ -312,6 +332,7 @@ function easyorder_card_draft_finish($db,$key,$customer,$cancel)
         {
             easyorder_order_query($db,"UPDATE customer SET customer_points=customer_points+? WHERE customer_id=?","ii",array($points,$customer));
             easyorder_order_query($db,"DELETE FROM cart WHERE cart_customer=?","i",array($customer));
+            $email_queued=easyorder_queue_order_confirmation($db,$order_id,$payment_status);
         }
         if(!mysqli_commit($db))
         {
@@ -323,7 +344,7 @@ function easyorder_card_draft_finish($db,$key,$customer,$cancel)
         mysqli_rollback($db);
         throw $error;
     }
-    if(!$cancel)
+    if(!$cancel && !$email_queued)
     {
         easyorder_notify_new_order($db,$order_id,$customer,$payment_status);
     }
